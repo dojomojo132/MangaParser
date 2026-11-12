@@ -1,0 +1,6 @@
+# Панель print_layout (Python 3.12+; на ПК — 3.14)
+pillow>=12
+numpy>=2
+opencv-python>=4.10
+scipy>=1.13
+pywin32>=306; sys_platform == "win32"

@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "samsung-ml-2015",
+      "label": "Samsung ML-2015: плотность Dark, бумага Thick, 600×1200 dpi",
+      "match_names": [
+        "Samsung ML-2015"
+      ],
+      "match_contains": [
+        "samsung ml-2015"
+      ],
+      "ticket_file": "samsung-ml-2015.printticket.xml",
+      "devmode_file": "samsung-ml-2015.devmode.bin",
+      "devmode": {
+        "MediaType": 10,
+        "PrintQuality": 600,
+        "YResolution": 1200
+      },
+      "print_ticket": {
+        "namespaces": {
+          "psf": "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework",
+          "psk": "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords",
+          "ns0000": "http://schemas.microsoft.com/windows/2003/08/printing/SAMSUNGPRINTER",
+          "xsi": "http://www.w3.org/2001/XMLSchema-instance",
+          "xsd": "http://www.w3.org/2001/XMLSchema"
+        },
+        "features": [
+          {
+            "name": "psk:PageMediaType",
+            "option": "ns0000:Thick"
+          },
+          {
+            "name": "psk:PageResolution",
+            "option": "ns0000:0_600x1200_dpi"
+          },
+          {
+            "name": "ns0000:DocumentPrintDensity",
+            "option": "ns0000:Dark"
+          },
+          {
+            "name": "psk:PageOrientation",
+            "option": "psk:Landscape"
+          },
+          {
+            "name": "psk:PageMediaSize",
+            "option": "psk:ISOA4"
+          }
+        ]
+      },
+      "expect": {
+        "density": "Dark",
+        "media": "Thick",
+        "resolution": "600x1200"
+      },
+      "back_order": "reverse",
+      "back_order_note": "face-down top-stacking output: print backs N..1 (t395)"
+    }
+  ]
+}

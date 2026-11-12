@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "Слепок главы MangaBuff",
+  "version": "1.0.0",
+  "description": "Отдаёт HTML открытой вкладки локальной программе MangaParser. На сайт за главой не ходит.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "mangaparser-snapshot@local",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": ["websiteContent"]
+      }
+    }
+  },
+  "permissions": ["tabs", "scripting"],
+  "host_permissions": [
+    "http://127.0.0.1:43123/*",
+    "http://localhost:43123/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1:43123/*", "http://localhost:43123/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

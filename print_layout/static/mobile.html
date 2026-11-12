@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Печать · мобильная</title>
+<style>
+:root{--bg:#12151c;--panel:#1b2030;--line:#2a3348;--txt:#e8ecf5;--mut:#9aa3b5;--ok:#3dd68c;--warn:#f0a43a;--err:#ff6b6b;--pri:#5b8cff}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--txt)}
+header{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line);padding:10px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+h1{font-size:16px;margin:0}
+.mut{color:var(--mut);font-size:12px}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;background:#243049;font-size:12px}
+.pill.busy{background:#3a2a14;color:var(--warn)}
+main{padding:12px;max-width:640px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px}
+.card h2{margin:0 0 8px;font-size:14px;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.btn{appearance:none;border:1px solid var(--line);background:#243049;color:var(--txt);border-radius:10px;padding:10px 12px;font:inherit;min-height:44px}
+.btn:disabled{opacity:.45}
+.btn.primary{background:var(--pri);border-color:transparent;color:#fff;font-weight:600}
+.btn.danger{background:#3a1820;border-color:#5a2430;color:#ffb4b4}
+.btn.block{width:100%}
+input[type=password],input[type=text]{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#0e121a;color:var(--txt);font-size:18px;letter-spacing:.2em;text-align:center}
+#login{max-width:360px;margin:40px auto;padding:12px}
+.task{border-top:1px solid var(--line);padding:10px 0}
+.task:first-child{border-top:0;padding-top:0}
+.task b{display:block;margin-bottom:4px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.toast{position:fixed;left:12px;right:12px;bottom:12px;background:#0e121a;border:1px solid var(--line);padding:12px;border-radius:12px;display:none;z-index:9}
+.toast.on{display:block}
+.warn{color:var(--warn)}
+.err{color:var(--err)}
+.ok{color:var(--ok)}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Печать · у принтера</h1><div class="mut" id="sum">—</div></div>
+  <div class="row"><span class="pill" id="busy">…</span><button class="btn" id="logout" hidden>Выйти</button></div>
+</header>
+<section id="login" class="card" hidden>
+  <h2>PIN</h2>
+  <p class="mut">Доступ с телефона в домашней сети. PIN лежит в файле на ПК.</p>
+  <form id="loginForm">
+    <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" maxlength="8" placeholder="••••••">
+    <div class="acts"><button class="btn primary block" type="submit" id="loginBtn">Войти</button></div>
+  </form>
+  <p class="err" id="loginErr" hidden></p>
+</section>
+<main id="app" hidden>
+  <section class="card" id="flipCard" hidden>
+    <h2>Переворот</h2>
+    <div id="flipBox"></div>
+  </section>
+  <section class="card" id="jobCard" hidden>
+    <h2>Задание на принтере</h2>
+    <div id="jobBox"></div>
+  </section>
+  <section class="card">
+    <h2>Очередь</h2>
+    <div class="row" style="margin-bottom:8px">
+      <button class="btn" id="qPause">Пауза очереди</button>
+      <button class="btn" id="refresh">Обновить</button>
+    </div>
+    <div id="tasks">загрузка…</div>
+  </section>
+  <section class="card">
+    <h2>Недавние</h2>
+    <div id="hist" class="mut">—</div>
+  </section>
+  <section class="card" id="tetCard" hidden>
+    <h2>Тетрадь</h2>
+    <div id="tetBox"></div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script src="/static/mobile.js"></script>
+</body>
+</html>
