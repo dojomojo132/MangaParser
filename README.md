@@ -47,6 +47,30 @@ python -m print_layout.server
 Правки делаются в репозитории, а на ПК переносятся через `_wip_`-копии и smoke,
 с бэкапами `.bak-<дата>`, и подменяются в живой панели только после подтверждения.
 
+## Деплой на ПК
+
+Изменения от облачных агентов (ветка или PR в этом репозитории) ставятся на живую
+панель одной командой, после «да» Виталия:
+
+```powershell
+$d = 'C:\Users\vgume\GrokTools\MangaParser_repo\tools\deploy.ps1'
+powershell -NoProfile -ExecutionPolicy Bypass -File $d -Ref main -DryRun   # только список + smoke на копии
+powershell -NoProfile -ExecutionPolicy Bypass -File $d -Ref main           # деплой ветки (main или любой другой)
+powershell -NoProfile -ExecutionPolicy Bypass -File $d -Pr 12              # деплой PR #12
+```
+
+Что делает `tools/deploy.ps1`: `git fetch` → список изменённых файлов между последним
+задеплоенным коммитом (`D:\Git\MangaParser\.deployed_commit`) и целью → исключает
+`README.md`, `.gitignore`, `requirements.txt`, `tools/`, всё из `.gitignore` и учётные
+файлы → стоп, если живой файл правили вручную (не совпадает с базой) →
+`smoke_api.py` на копии кода цели (git worktree во `%TEMP%`, отдельный порт) → ждёт,
+пока панель свободна (`/api/busy`, печать, ожидание оборота; до 20 мин, `-BusyTimeoutMin`) →
+бэкап `.bak-yyyyMMdd-HHmm` → копирование → `restart-ui.ps1` → читающие проверки живой
+панели → при неудаче откат из бэкапов (новые файлы → `.rolledback`) и повторный перезапуск.
+Удалённые в репозитории файлы в живой папке не удаляются, только перечисляются.
+Лог: `D:\Git\MangaParser\print_out\runlogs\deploy_<stamp>.log`. Коды: 0 — успех,
+1 — стоп без подмены, 2 — откат. `-InitBase` записывает базу, если живые файлы совпадают с целью.
+
 ## Старый загрузчик MangaBuff (Next.js)
 
 
