@@ -253,6 +253,13 @@ if ($InitBase) {
 }
 if (-not $toCopy.Count -and -not $DryRun) {
   Set-Content -LiteralPath $StateFile -Value $sha -Encoding ASCII
+  # живой код не менялся: результат smoke базы годится и для новой базы
+  $sb = Blob $sha 'print_layout/tests/smoke_api.py'
+  if ($sb) {
+    $bd = Join-Path $Live 'print_out\runlogs\smoke_baseline'; $k = '_' + $sb.Substring(0, 12)
+    $from = Join-Path $bd "$base$k.txt"
+    if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $bd "$sha$k.txt") -Force }
+  }
   $extra = ''; if ($deleted.Count) { $extra = ", удалено в репо: $($deleted.Count)" }
   Finish 0 "менять нечего, база = $short$extra"
 }
