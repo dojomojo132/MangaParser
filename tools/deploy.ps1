@@ -132,9 +132,17 @@ function Get-PanelPid {
 }
 function Restart-Panel {
   $rs = Join-Path $Live 'restart-ui.ps1'
-  $o = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rs -WaitMinutes 5 2>&1 | ForEach-Object { "$_" }
-  $rc = $LASTEXITCODE
-  Log ("restart-ui rc=$rc " + ($o -join ' | '))
+  # Не через пайп: python, запущенный restart-ui, наследует дескрипторы, и чтение пайпа висело бы до его выхода.
+  $ro = Join-Path $env:TEMP "mp_deploy_restart_$stamp.out"; $re = "$ro.err"
+  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$rs`"", '-WaitMinutes', '5') `
+    -RedirectStandardOutput $ro -RedirectStandardError $re -WindowStyle Hidden -PassThru
+  $null = $p.Handle
+  if (-not $p.WaitForExit(10 * 60 * 1000)) { Log 'restart-ui висит дольше 10 мин' -Out; return 99 }
+  $rc = $p.ExitCode
+  Start-Sleep 1
+  $txt = ''
+  foreach ($f in @($ro, $re)) { try { $txt += ((Get-Content -LiteralPath $f -ErrorAction Stop) -join ' | ') + ' ' } catch { } }
+  Log "restart-ui rc=$rc $txt"
   return $rc
 }
 # только чтение: ничего не печатает и не собирает
