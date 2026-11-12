@@ -341,7 +341,26 @@ if (Test-Path -LiteralPath $smoke) {
     G worktree remove --force $bdir | Out-Null
     if (Test-Path -LiteralPath $bdir) { Remove-Item -LiteralPath $bdir -Recurse -Force -ErrorAction SilentlyContinue }
   }
-  if (-not $bl -or -not $bl.complete) { $bl = $null; Log 'база для сравнения не получилась: любой FAIL считается новым' -Out }
+  if (-not $bl -or -not $bl.complete) {
+    # новые тесты цели не идут на старом коде базы: сравниваем с базой на её собственном smoke_api.py
+    $bl = $null
+    foreach ($f in @(Get-ChildItem -LiteralPath $BaseDir -Filter "$base*.txt" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)) {
+      $c = Get-Baseline $f.BaseName
+      if ($c -and $c.complete) { $bl = $c; Log "база: кеш $($f.Name) (smoke базы со своим smoke_api.py)" -Out; break }
+    }
+    if (-not $bl) {
+      Log "smoke базы ($($base.Substring(0,7))) со своим smoke_api.py..." -Out
+      $bdir = Join-Path $env:TEMP "mp_deploy_base2_$stamp"
+      $obKey = ''; $ob = Blob $base 'print_layout/tests/smoke_api.py'; if ($ob) { $obKey = '_' + $ob.Substring(0, 12) }
+      if (New-CodeCopy $base $bdir) {
+        $bres = Invoke-Smoke $bdir 'B2'
+        if ($bres) { Log "smoke базы: OK $($bres.ok), FAIL $($bres.fail), $($bres.sec) с" -Out; Save-Baseline ($base + $obKey) $bres; $c = Get-Baseline ($base + $obKey); if ($c.complete) { $bl = $c } }
+      }
+      G worktree remove --force $bdir | Out-Null
+      if (Test-Path -LiteralPath $bdir) { Remove-Item -LiteralPath $bdir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    if (-not $bl) { Log 'база для сравнения не получилась: любой FAIL считается новым' -Out }
+  }
   $newf = @()
   foreach ($k in $tres.set.Keys) { if (-not $bl -or -not $bl.set.ContainsKey($k)) { $newf += $tres.set[$k] } }
   $known = $tres.set.Count - $newf.Count
