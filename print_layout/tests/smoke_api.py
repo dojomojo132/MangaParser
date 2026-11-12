@@ -57,7 +57,7 @@ def static_checks():
         except py_compile.PyCompileError as e:
             bad.append(f"{f.name}: {e.msg}")
             continue
-        src = f.read_text(encoding="utf-8")
+        src = f.read_text(encoding="utf-8-sig")  # BOM (mobile_auth.py) ломает symtable
         mod = symtable.symtable(src, str(f), "exec")
         gl = {s.get_name() for s in mod.get_symbols() if s.is_assigned() or s.is_imported()}
 
