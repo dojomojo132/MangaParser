@@ -148,8 +148,8 @@ function render(){
       let pr=lastPrinter;
       if(!pr && Q){ const t=[...(Q.tasks||[]),...(Q.history||[])].find(x=>x.kind==='print'&&x.printer); pr=t&&t.printer }
       if(!pr){ toast('Нет принтера в задании — продолжите тетрадь с ПК', true); return }
-      await api('/api/print',{chapter:done.chapter, layout_key:done.layout_key||undefined, tetrad:done.next, printer:pr, dry_run:!!done.dry_run, duplex:'manual', reprint_ok:true});
-      TET=null; toast('Отправлены лица тетради '+done.next); await load();
+      const j=await api('/api/print',{chapter:done.chapter, layout_key:done.layout_key||undefined, tetrad:done.next, printer:pr, dry_run:!!done.dry_run, duplex:'manual', reprint_ok:true});
+      TET=null; toast('Отправлены лица тетради '+done.next+(j.descreen_notice?('\n'+j.descreen_notice):'')); await load();
     });
   } else if(TET && !TET.next){
     $('tetCard').hidden=false;

@@ -3447,6 +3447,39 @@ def pending_view(rec: dict) -> dict:
             "stale": st, "stale_reason": duplex.stale_reason(rec) if st else ""}
 
 
+def descreen_print_gate(man: dict, want_ds: bool):
+    """Сверка галочки «Сглаживать скринтоны» со сборкой перед /api/print.
+
+    Старый путь (pipeline.active_preset is None): как раньше — тело 409, если галочка
+    не совпала с manifest.options.descreen.
+    Активный пресет конвейера: сверку не делаем, скринтоны — шаг descreen. Если этот шаг
+    выключен или его нет, возвращаем мягкий текст; печать не блокируется.
+
+    Возвращает (block, notice): block — тело 409 или None; notice — строка или None.
+    """
+    from . import pipeline
+    name = pipeline.active_preset()
+    if not name:
+        built_ds = bool((man.get("options") or {}).get("descreen", False))
+        if want_ds != built_ds:
+            return ({
+                "error": ("Включите «Сглаживать скринтоны» и пересоберите главу" if want_ds else "Выключите «Сглаживать скринтоны» и пересоберите главу")
+                         + f" (built={built_ds}, want={want_ds})",
+                "need_rebuild": True, "descreen": want_ds, "built_descreen": built_ds,
+            }, None)
+        return None, None
+    notice = None
+    try:
+        preset = pipeline.get_preset(pipeline.load_wip_config(), name)
+        on = pipeline.step_on(preset, "descreen")
+    except Exception:
+        on = False
+    if not on:
+        notice = ("В активном пресете конвейера шаг «Сглаживание скринтонов» выключен или отсутствует. "
+                  "Печать не блокируется.")
+    return None, notice
+
+
 def pending_ack_block(body: dict, dry: bool):
     """t327: запуск НОВОЙ настоящей печати при висящем (ждущем переворота) дуплексе — только с явным ack_pending=true.
     Возвращает (payload, 409) или None. Висящую печать это не возобновляет и не отменяет."""
@@ -5042,17 +5075,16 @@ class H(BaseHTTPRequestHandler):
                 lib = library.load(CFG["out"])
                 from . import duplex as _dup_ds
                 want_ds = bool(body.get("descreen")) if "descreen" in body else bool(_dup_ds.settings().get("descreen", False))
-                built_ds = bool((man.get("options") or {}).get("descreen", False))
-                if want_ds != built_ds:
-                    return self._json({
-                        "error": ("Включите «Сглаживать скринтоны» и пересоберите главу" if want_ds else "Выключите «Сглаживать скринтоны» и пересоберите главу")
-                                 + f" (built={built_ds}, want={want_ds})",
-                        "need_rebuild": True, "descreen": want_ds, "built_descreen": built_ds},
-                        409)
+                block, notice = descreen_print_gate(man, want_ds)
+                if block:
+                    return self._json(block, 409)
                 r = duplex_print(dname, sel, mode, "front", dry, printer=_prn, title=item_title(lib, title_nm),
                                  popts={"quality": body.get("quality"), "mono": body.get("mono"), "descreen": want_ds},
                                  front_chunk=int(body.get("front_chunk") or 0) if mode == "manual" else 0, tetrad=tmeta)
-                return self._json({"ok": True, **r})
+                out = {"ok": True, **r}
+                if notice:
+                    out["descreen_notice"] = notice
+                return self._json(out)
             if path == "/api/printers":
                 return self._json({"ok": True, "printers": printers()})
             if path == "/api/print/settings":

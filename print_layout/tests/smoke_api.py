@@ -2647,8 +2647,53 @@ def t371_checks():
     ok(res["saddle"] == 0 and res["normal"] > 0, f"t371: у сгиба saddle коротких меток нет (тёмных px у центра сверху: saddle={res['saddle']}, normal={res['normal']})")
 
 
+def descreen_gate_checks():
+    """Активный пресет конвейера не блокирует печать сверкой старой галочки «Сглаживать скринтоны»."""
+    from print_layout import pipeline, server
+    real_active, real_get = pipeline.active_preset, pipeline.get_preset
+    try:
+        pipeline.active_preset = lambda cfg=None: None
+        man_off = {"options": {"descreen": False}}
+        man_on = {"options": {"descreen": True}}
+        block, notice = server.descreen_print_gate(man_off, True)
+        ok(block and block.get("need_rebuild") is True and notice is None
+           and block["error"].startswith("Включите «Сглаживать скринтоны»")
+           and "built=False, want=True" in block["error"] and block["built_descreen"] is False,
+           "старый путь: галочка вкл, сборка без descreen — 409")
+        block, notice = server.descreen_print_gate(man_on, False)
+        ok(block and notice is None and block["error"].startswith("Выключите «Сглаживать скринтоны»")
+           and block["descreen"] is False and block["built_descreen"] is True,
+           "старый путь: галочка выкл, сборка с descreen — 409")
+        block, notice = server.descreen_print_gate(man_on, True)
+        ok(block is None and notice is None, "старый путь: галочки совпали — без блокировки")
+        block, notice = server.descreen_print_gate({}, False)
+        ok(block is None and notice is None, "старый путь: нет options — как descreen выкл")
+
+        pipeline.active_preset = lambda cfg=None: "samsung-laser"
+        block, notice = server.descreen_print_gate(man_off, True)
+        ok(block is None and notice is None,
+           "пресет samsung-laser (descreen включён): сверка галочки не блокирует и не предупреждает")
+
+        pipeline.active_preset = lambda cfg=None: "custom"
+        pipeline.get_preset = lambda cfg, name: {"steps": [{"id": "descreen", "on": False}, {"id": "layout", "on": True}]}
+        block, notice = server.descreen_print_gate(man_off, True)
+        ok(block is None and notice and "не блокируется" in notice,
+           "пресет с выключенным descreen: мягкое уведомление, печать не блокируется")
+        pipeline.get_preset = lambda cfg, name: {"steps": [{"id": "layout", "on": True}]}
+        block, notice = server.descreen_print_gate(man_on, False)
+        ok(block is None and notice and "отсутствует" in notice,
+           "пресет без шага descreen: мягкое уведомление, печать не блокируется")
+        pipeline.get_preset = real_get
+        pipeline.active_preset = lambda cfg=None: "no-such-preset"
+        block, notice = server.descreen_print_gate(man_on, True)
+        ok(block is None and notice, "неизвестный пресет: шаг отсутствует, не 409")
+    finally:
+        pipeline.active_preset, pipeline.get_preset = real_active, real_get
+
+
 def main():
     static_checks()
+    descreen_gate_checks()
     tmp = Path(tempfile.mkdtemp(prefix="mp_smoke_"))
     print("== временная папка", tmp)
     try:
