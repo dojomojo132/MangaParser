@@ -265,6 +265,8 @@ function New-CodeCopy([string]$commit, [string]$dir) {
   }
   return $true
 }
+# ключ FAIL без случайных частей: имя временной папки smoke и числа
+function Norm([string]$k) { return (($k -replace 'mp_smoke_[A-Za-z0-9_#]+', 'mp_smoke_X') -replace '\d+', '#') }
 function Invoke-Smoke([string]$dir, [string]$tag) {
   $sm = Join-Path $dir 'print_layout\tests\smoke_api.py'
   if (-not (Test-Path -LiteralPath $sm)) { return $null }
@@ -275,8 +277,8 @@ function Invoke-Smoke([string]$dir, [string]$tag) {
   foreach ($l in $o) { Log "  $tag| $l" }
   $set = @{}
   foreach ($l in $o) {
-    if ($l -match '^\s+FAIL (.*)$') { $set['FAIL ' + ($Matches[1] -replace '\d+', '#')] = $l.Trim() }
-    elseif ($l -match '^\s{5}(\S+?):\d+ (.*затеняет.*)$') { $set['SHADOW ' + $Matches[1] + ' ' + $Matches[2]] = $l.Trim() }
+    if ($l -match '^\s+FAIL (.*)$') { $set[(Norm ('FAIL ' + $Matches[1]))] = $l.Trim() }
+    elseif ($l -match '^\s{5}(\S+?):\d+ (.*затеняет.*)$') { $set[(Norm ('SHADOW ' + $Matches[1] + ' ' + $Matches[2]))] = $l.Trim() }
   }
   return @{ rc = $rc; complete = [bool](@($o | Where-Object { $_ -match '^ИТОГ:' }).Count); set = $set;
     ok = @($o | Where-Object { $_ -match '^\s+OK ' }).Count; fail = @($o | Where-Object { $_ -match '^\s+FAIL ' }).Count;
@@ -291,7 +293,7 @@ function Get-Baseline([string]$commit) {
   $f = Join-Path $BaseDir "$commit.txt"
   if (-not (Test-Path -LiteralPath $f)) { return $null }
   $c = @(Get-Content -LiteralPath $f -Encoding UTF8)
-  $set = @{}; foreach ($k in ($c | Select-Object -Skip 1)) { if ($k) { $set[$k] = 1 } }
+  $set = @{}; foreach ($k in ($c | Select-Object -Skip 1)) { if ($k) { $set[(Norm $k)] = 1 } }
   return @{ complete = ($c[0] -eq 'complete=True'); set = $set }
 }
 $smoke = Join-Path $script:Wt 'print_layout\tests\smoke_api.py'
