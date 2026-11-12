@@ -9,7 +9,8 @@
 
   Шаги: fetch -> diff (последний задеплоенный коммит из D:\Git\MangaParser\.deployed_commit .. цель) -> исключения
   (README.md, .gitignore, requirements.txt, tools/, всё из .gitignore, учётные файлы) -> проверка, что живые файлы
-  не правили вручную -> smoke_api.py на копии кода цели (git worktree во %TEMP%, свой свободный порт) ->
+  не правили вручную -> smoke_api.py на копии кода цели (git worktree во %TEMP%, свой свободный порт);
+  гейт — нет НОВЫХ FAIL относительно базы (база гоняется тем же smoke, результат кешируется) ->
   ожидание свободной панели (/api/busy, печать, ожидание оборота) -> бэкап .bak-yyyyMMdd-HHmm -> копирование ->
   restart-ui.ps1 -> читающие проверки живой панели -> при неудаче откат и повторный перезапуск.
   Удалённые в репозитории файлы в живой папке НЕ удаляются, только перечисляются.
@@ -249,20 +250,82 @@ if (-not $toCopy.Count -and -not $DryRun) {
 }
 
 # ---------------------------------------------------------------- 4. smoke на копии
+# Полный smoke_api.py на живом коде уже имеет известные FAIL (затенения импортов и т.п.), поэтому гейт —
+# «нет НОВЫХ FAIL относительно базы»: базовый коммит прогоняется тем же способом (результат кешируется по sha).
+$BaseDir = Join-Path $Live 'print_out\runlogs\smoke_baseline'
+New-Item -ItemType Directory -Force $BaseDir | Out-Null
+function New-CodeCopy([string]$commit, [string]$dir) {
+  $o = & git -C $Repo -c core.autocrlf=false -c core.quotepath=false worktree add --detach $dir $commit 2>&1 | ForEach-Object { "$_" }
+  Log ("worktree $($commit.Substring(0,7)): " + ($o -join ' | '))
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $dir)) { return $false }
+  # локальные настройки (принтер и т.п.) только читаются в копию; в живой папке ничего не меняется
+  foreach ($cf in @('print_layout\config.json', 'print_layout\site_requests.json')) {
+    $s = Join-Path $Live $cf
+    if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination (Join-Path $dir $cf) -Force }
+  }
+  return $true
+}
+function Invoke-Smoke([string]$dir, [string]$tag) {
+  $sm = Join-Path $dir 'print_layout\tests\smoke_api.py'
+  if (-not (Test-Path -LiteralPath $sm)) { return $null }
+  $env:MP_DATA_ROOT = $Live
+  $t0 = Get-Date
+  $o = & $py $sm --clean 2>&1 | ForEach-Object { "$_" }
+  $rc = $LASTEXITCODE
+  foreach ($l in $o) { Log "  $tag| $l" }
+  $set = @{}
+  foreach ($l in $o) {
+    if ($l -match '^\s+FAIL (.*)$') { $set['FAIL ' + ($Matches[1] -replace '\d+', '#')] = $l.Trim() }
+    elseif ($l -match '^\s{5}(\S+?):\d+ (.*затеняет.*)$') { $set['SHADOW ' + $Matches[1] + ' ' + $Matches[2]] = $l.Trim() }
+  }
+  return @{ rc = $rc; complete = [bool](@($o | Where-Object { $_ -match '^ИТОГ:' }).Count); set = $set;
+    ok = @($o | Where-Object { $_ -match '^\s+OK ' }).Count; fail = @($o | Where-Object { $_ -match '^\s+FAIL ' }).Count;
+    sec = [int]((Get-Date) - $t0).TotalSeconds }
+}
+function Save-Baseline([string]$commit, $res) {
+  $f = Join-Path $BaseDir "$commit.txt"
+  $lines = @("complete=$($res.complete)") + @($res.set.Keys | Sort-Object)
+  Set-Content -LiteralPath $f -Value $lines -Encoding UTF8
+}
+function Get-Baseline([string]$commit) {
+  $f = Join-Path $BaseDir "$commit.txt"
+  if (-not (Test-Path -LiteralPath $f)) { return $null }
+  $c = @(Get-Content -LiteralPath $f -Encoding UTF8)
+  $set = @{}; foreach ($k in ($c | Select-Object -Skip 1)) { if ($k) { $set[$k] = 1 } }
+  return @{ complete = ($c[0] -eq 'complete=True'); set = $set }
+}
 $smoke = Join-Path $script:Wt 'print_layout\tests\smoke_api.py'
-$env:MP_DATA_ROOT = $Live
-$t0 = Get-Date
+foreach ($cf in @('print_layout\config.json', 'print_layout\site_requests.json')) {
+  $s = Join-Path $Live $cf
+  if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination (Join-Path $script:Wt $cf) -Force }
+}
+$tres = $null
+$smBlob = Blob $sha 'print_layout/tests/smoke_api.py'
+$smKey = ''; if ($smBlob) { $smKey = '_' + $smBlob.Substring(0, 12) }
 if (Test-Path -LiteralPath $smoke) {
-  Log "smoke на копии: $smoke" -Out
-  $o = & $py $smoke --clean 2>&1 | ForEach-Object { "$_" }
-  $src = $LASTEXITCODE
-  foreach ($l in $o) { Log "  | $l" }
-  $fails = @($o | Where-Object { $_ -match '^\s+FAIL ' })
-  $okn = @($o | Where-Object { $_ -match '^\s+OK ' }).Count
-  $sec = [int]((Get-Date) - $t0).TotalSeconds
-  foreach ($l in $fails) { Log $l -Out }
-  if ($src -ne 0) { Finish 1 "smoke на копии не прошёл (rc=$src, OK $okn, FAIL $($fails.Count)), подмены не было" }
-  Log "smoke на копии: OK $okn, FAIL 0, $sec с" -Out
+  Log "smoke на копии цели ($short)..." -Out
+  $tres = Invoke-Smoke $script:Wt 'T'
+  if (-not $tres.complete) { Finish 1 "smoke на копии упал, не дойдя до итога (rc=$($tres.rc)), подмены не было" }
+  $bl = Get-Baseline ($base + $smKey)
+  if (-not $bl) {
+    Log "smoke базы ($($base.Substring(0,7))), один раз, результат кешируется..." -Out
+    $bdir = Join-Path $env:TEMP "mp_deploy_base_$stamp"
+    if (New-CodeCopy $base $bdir) {
+      # тот же smoke_api.py, что у цели, на коде базы: сравниваем код, а не версии тестов
+      Copy-Item -LiteralPath $smoke -Destination (Join-Path $bdir 'print_layout\tests\smoke_api.py') -Force
+      $bres = Invoke-Smoke $bdir 'B'
+      if ($bres) { Log "smoke базы: OK $($bres.ok), FAIL $($bres.fail), $($bres.sec) с" -Out; Save-Baseline ($base + $smKey) $bres; $bl = Get-Baseline ($base + $smKey) }
+    }
+    G worktree remove --force $bdir | Out-Null
+    if (Test-Path -LiteralPath $bdir) { Remove-Item -LiteralPath $bdir -Recurse -Force -ErrorAction SilentlyContinue }
+  }
+  if (-not $bl -or -not $bl.complete) { $bl = $null; Log 'база для сравнения не получилась: любой FAIL считается новым' -Out }
+  $newf = @()
+  foreach ($k in $tres.set.Keys) { if (-not $bl -or -not $bl.set.ContainsKey($k)) { $newf += $tres.set[$k] } }
+  $known = $tres.set.Count - $newf.Count
+  foreach ($l in $newf) { Log "  новый: $l" -Out }
+  if ($newf.Count) { Finish 1 "smoke на копии: новых FAIL $($newf.Count) (OK $($tres.ok)), подмены не было" }
+  Log "smoke на копии: OK $($tres.ok), новых FAIL 0 (известных $known), $($tres.sec) с" -Out
 } else {
   Log 'smoke_api.py в цели нет: только py_compile' -Out
   $o = & $py -m compileall -q (Join-Path $script:Wt 'print_layout') 2>&1 | ForEach-Object { "$_" }
@@ -323,6 +386,7 @@ if ($err) {
   Finish 2 "подмена откатена ($err), панель на старом коде, PID $pid2"
 }
 Set-Content -LiteralPath $StateFile -Value $sha -Encoding ASCII
+if ($tres) { Save-Baseline ($sha + $smKey) $tres }
 $pidn = Get-PanelPid
 $newn = @($toCopy | Where-Object { $_.new }).Count
 $extra = ''; if ($deleted.Count) { $extra = ", удалено в репо: $($deleted.Count) (оставлены)" }

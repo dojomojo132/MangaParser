@@ -63,7 +63,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $d -Pr 12              # д�
 задеплоенным коммитом (`D:\Git\MangaParser\.deployed_commit`) и целью → исключает
 `README.md`, `.gitignore`, `requirements.txt`, `tools/`, всё из `.gitignore` и учётные
 файлы → стоп, если живой файл правили вручную (не совпадает с базой) →
-`smoke_api.py` на копии кода цели (git worktree во `%TEMP%`, отдельный порт) → ждёт,
+`smoke_api.py` на копии кода цели (git worktree во `%TEMP%`, отдельный порт; стоп, если
+появились новые FAIL относительно базового коммита — известные старые FAIL не мешают) → ждёт,
 пока панель свободна (`/api/busy`, печать, ожидание оборота; до 20 мин, `-BusyTimeoutMin`) →
 бэкап `.bak-yyyyMMdd-HHmm` → копирование → `restart-ui.ps1` → читающие проверки живой
 панели → при неудаче откат из бэкапов (новые файлы → `.rolledback`) и повторный перезапуск.
