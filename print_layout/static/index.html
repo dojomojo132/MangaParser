@@ -1061,6 +1061,7 @@ const ST={downloaded:'скачана',built:'собрана',printed:'напеч
 let D=null, cur=null, C=null, C0=null, VIEW=localStorage.getItem('mp_view')==='draft'?'draft':'normal', sel=new Set(), lbI=0, lbScale=1, rebuildT=null, busy=false;
 
 function toast(t,err){const e=$('toast');e.textContent=t;e.className='toast on'+(err?' err':'');clearTimeout(e._t);e._t=setTimeout(()=>e.className='toast',err?9000:4500)}
+function dsNotice(j){const n=j&&j.descreen_notice;return n?('\n'+n):''}
 async function api(url,body){const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
   const j=await r.json();
   if(r.status===409&&j.need_ack==='pending_duplex'&&body&&!body.ack_pending){ /* t327: есть недопечатанный дуплекс - новая печать только с явным подтверждением */
@@ -2657,7 +2658,7 @@ $('mOk').onclick=async()=>{
    if(hit.length&&!confirm(`На выбранных листах есть пустые страницы (${bl.where.filter(w=>hit.includes(w.sheet)).length}): листы ${hit.join(', ')}.\nПри печати пустых страниц быть не должно — лучше сгенерировать заполнитель («Обложка: сформировать задание»).\n\nПечатать всё равно?`))return}
   $('modal').classList.remove('on');const dry=$('mDry').checked;
   try{const qo=qmGet('mHQ','mMono','mDescreen');try{const _ps=await api('/api/print/settings',{descreen:!!qo.descreen});if(PS)_ps.settings&&(PS.settings=_ps.settings)}catch(_e){}const j=await api('/api/print',{chapter:cur,printer:$('printer').value,sheets:[...sel],dry_run:dry,duplex:VIEW==='draft'?'off':$('mDup').value,build:VIEW==='draft'?'draft':undefined,layout_key:LK||undefined,...qo,front_chunk:frChunk()});
-      toast((j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Отправлено на принтер:\n')+(j.pending?'лицевые: ':'')+j.plan.command+(j.paused?'\nПауза лицевой: проверьте листы и нажмите «Продолжить лицевую».':''));
+      toast((j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Отправлено на принтер:\n')+(j.pending?'лицевые: ':'')+j.plan.command+(j.paused?'\nПауза лицевой: проверьте листы и нажмите «Продолжить лицевую».':'')+dsNotice(j));
       if(j.pending)await loadFlip();
       if(window.mpPrintbarPoll)mpPrintbarPoll();
       if(!j.plan.dry_run){await loadList();await reopenKeep(cur)}}
@@ -2971,7 +2972,7 @@ async function tetPrintDlg(chapter,lk,t,dryHint){
     <p class="meta">Положите в задний лоток ${x.leaves.length} ${plural(x.leaves.length,'лист','листа','листов')} A4. Двусторонняя печать — ручной переворот (как в настройках печати).</p>`,async()=>{
     const dry=$('tqDry').checked;
     const j=await api('/api/print',{chapter,printer:$('printer').value,dry_run:dry,duplex:'manual',layout_key:lk||undefined,tetrad:t,reprint_ok:x.state==='done'?true:undefined,...qmGet('tqHQ','tqMono')});
-    toast((j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Отправлено на принтер:\n')+'тетрадь '+t+'/'+v.total+', лицевые: '+j.plan.command);
+    toast((j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Отправлено на принтер:\n')+'тетрадь '+t+'/'+v.total+', лицевые: '+j.plan.command+dsNotice(j));
     await loadFlip();if(window.mpPrintbarPoll)mpPrintbarPoll();tpRefresh();if(!j.plan.dry_run){await loadList();await reopenKeep(cur)}});
   qmSet('tqHQ','tqMono',PS&&PS.settings);$('d2o').textContent='Печатать лица тетради '+t}
 /* окно после тетради: остановиться (состояние сохранено) или сразу перейти к следующей */
