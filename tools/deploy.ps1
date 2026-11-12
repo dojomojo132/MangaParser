@@ -132,16 +132,21 @@ function Get-PanelPid {
 }
 function Restart-Panel {
   $rs = Join-Path $Live 'restart-ui.ps1'
-  # Не через пайп: python, запущенный restart-ui, наследует дескрипторы, и чтение пайпа висело бы до его выхода.
-  $ro = Join-Path $env:TEMP "mp_deploy_restart_$stamp.out"; $re = "$ro.err"
-  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$rs`"", '-WaitMinutes', '5') `
-    -RedirectStandardOutput $ro -RedirectStandardError $re -WindowStyle Hidden -PassThru
-  $null = $p.Handle
-  if (-not $p.WaitForExit(10 * 60 * 1000)) { Log 'restart-ui висит дольше 10 мин' -Out; return 99 }
-  $rc = $p.ExitCode
-  Start-Sleep 1
-  $txt = ''
-  foreach ($f in @($ro, $re)) { try { $txt += ((Get-Content -LiteralPath $f -ErrorAction Stop) -join ' | ') + ' ' } catch { } }
+  # restart-ui запускается через WMI (Win32_Process.Create): новый процесс не наследует наши дескрипторы,
+  # иначе python панели держал бы stdout деплоя и вызывающий (пайп, Out-Host) висел бы до её выхода.
+  $ro = Join-Path $env:TEMP "mp_deploy_restart_$stamp.out"; $rcf = "$ro.rc"
+  Remove-Item -LiteralPath $rcf -ErrorAction SilentlyContinue
+  $cmd = "cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$rs`" -WaitMinutes 5 > `"$ro`" 2>&1 & call echo %^errorlevel% > `"$rcf`""
+  $cr = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $Live }
+  if ($cr.ReturnValue -ne 0) { Log "restart-ui: не запустился (Win32_Process.Create=$($cr.ReturnValue))" -Out; return 98 }
+  $deadline = (Get-Date).AddMinutes(10)
+  while (Get-Process -Id $cr.ProcessId -ErrorAction SilentlyContinue) {
+    if ((Get-Date) -gt $deadline) { Log 'restart-ui висит дольше 10 мин' -Out; return 99 }
+    Start-Sleep 1
+  }
+  $rc = 97
+  try { $rc = [int](("" + (Get-Content -LiteralPath $rcf -TotalCount 1 -ErrorAction Stop)).Trim()) } catch { }
+  $txt = ''; try { $txt = (Get-Content -LiteralPath $ro -ErrorAction Stop) -join ' | ' } catch { }
   Log "restart-ui rc=$rc $txt"
   return $rc
 }
