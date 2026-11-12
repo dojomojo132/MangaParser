@@ -122,6 +122,15 @@ def static_checks():
     srv = (PKG / "server.py").read_text(encoding="utf-8")
     ok("WORK_KEY" in srv and "_older_build(d, nm, opts, key, draft)" not in srv and 'body.get("rebuild")' not in srv,
        "server t286: рабочая папка WORK_KEY, подстановки старых сборок и rebuild:true в /api/layout нет")
+    ok('body.get("force")' in srv and "def layout_api" in srv and "def layout_force_block" in srv
+       and "drop_sheet_cache" in srv and "archive_paths" in srv and "def progress_payload" in srv
+       and "code, payload = layout_api(body)" in srv and "return self._json(payload, code)" in srv,
+       "server: force пересобирает раскладку заданием layout, старое — в корзину")
+    lay = html[html.index('id="layoutSec"'):html.index('id="bcSec"')]
+    ok('id="rebuilding"' in lay and 'id="layForce"' in lay and "Пересобрать раскладку" in lay
+       and "opt.force===true" in html and "descreen, апскейл, кривая" in html
+       and "Нельзя пересобрать" in html and "t.type==='layout'" in html,
+       "UI: кнопка «Пересобрать раскладку» в блоке «Раскладка», force и корзина")
 
 
 def free_port():
@@ -2647,6 +2656,220 @@ def t371_checks():
     ok(res["saddle"] == 0 and res["normal"] > 0, f"t371: у сгиба saddle коротких меток нет (тёмных px у центра сверху: saddle={res['saddle']}, normal={res['normal']})")
 
 
+def force_layout_checks():
+    """Кнопка «Пересобрать раскладку»: force мимо кеша, старая сборка в _trash, печать/оборот — отказ.
+    Пресет конвейера сбрасывает кеш листов (раскладка/дизер/PDF), page-шаги не пересчитывает."""
+    print("== пересборка раскладки (force)")
+    import os
+    import threading
+    from PIL import Image
+    from print_layout import duplex, pipeline, server, trash
+
+    tmp = Path(tempfile.mkdtemp(prefix="mp_force_"))
+    inp, out = tmp / "in", tmp / "out" / "a4"
+    ch = inp / "force-ch"
+    ch.mkdir(parents=True)
+    out.mkdir(parents=True)
+    for i, col in ((1, (30, 30, 30)), (2, (210, 210, 210))):
+        Image.new("RGB", (80, 120), col).save(ch / f"{i:03d}.png")
+    prev_cfg = {k: server.CFG.get(k) for k in ("input", "out", "force_dry", "state")}
+    server.CFG.update(input=inp, out=out, force_dry=True, state=tmp / "state")
+    (tmp / "state").mkdir(exist_ok=True)
+    old_env = os.environ.get("MANGAPARSER_PIPELINE_CACHE")
+    cache = tmp / "pipecache"
+    os.environ["MANGAPARSER_PIPELINE_CACHE"] = str(cache)
+    real_active, real_pf, real_wb = pipeline.is_active, pipeline.process_files, server.work_build
+    real_ap = duplex.active_pending
+    hold = {"arm": False, "go": True, "in": threading.Event()}
+    started: list[str] = []
+    pipe_calls: list[bool] = []
+
+    def wrapped(*a, **k):
+        if hold["arm"] and k.get("force"):
+            hold["arm"] = False
+            hold["in"].set()
+            while not hold["go"]:
+                time.sleep(0.02)
+        return real_wb(*a, **k)
+
+    def spy_pages(files, **k):
+        pipe_calls.append(bool(k.get("from_scratch")))
+        out_recs = []
+        for src in files:
+            src = Path(src)
+            out_recs.append({
+                "page_id": src.stem, "src": str(src), "final_path": str(src),
+                "final_hash": "keep", "final_size": [80, 120], "preset": "off",
+                "cache": {"index": "hit", "final": "hit", "upscale": "hit"},
+            })
+        return out_recs
+
+    def wait_job(jid, timeout=180):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            j = server.JOBS.get(jid) or {}
+            if j.get("state") == "done":
+                return j
+            time.sleep(0.05)
+        return server.JOBS.get(jid) or {"state": "timeout"}
+
+    def plant_sheet_cache(mark: bytes):
+        (cache / "blobs" / "upscale").mkdir(parents=True, exist_ok=True)
+        (cache / "blobs" / "final").mkdir(parents=True, exist_ok=True)
+        (cache / "blobs" / "layout").mkdir(parents=True, exist_ok=True)
+        (cache / "blobs" / "dither").mkdir(parents=True, exist_ok=True)
+        (cache / "index" / "ab").mkdir(parents=True, exist_ok=True)
+        (cache / "pages" / "force-ch").mkdir(parents=True, exist_ok=True)
+        (cache / "sheets" / "force-ch").mkdir(parents=True, exist_ok=True)
+        (cache / "blobs" / "upscale" / "keep.png").write_bytes(b"UPAGE")
+        (cache / "blobs" / "final" / "keep.png").write_bytes(b"FINAL")
+        (cache / "blobs" / "layout" / "old.png").write_bytes(mark)
+        (cache / "blobs" / "dither" / "old.png").write_bytes(b"DITH")
+        (cache / "sheets" / "force-ch" / "old.pdf").write_bytes(b"PDF")
+        (cache / "index" / "ab" / "keep.json").write_text("{}", encoding="utf-8")
+        (cache / "pages" / "force-ch" / "p.json").write_text("{}", encoding="utf-8")
+        (cache / "state.json").write_text('{"page_overrides":{}}', encoding="utf-8")
+
+    body = {"chapter": "force-ch", "imposition": "normal", "reading": "ltr", "rtl": False,
+            "marks": "through", "margin_mm": 8, "page_numbers": True, "side_marks": True, "descreen": False}
+    wd = out / "_cache" / "force-ch" / server.WORK_KEY / "force-ch"
+    pipeline.is_active = lambda cfg=None: False
+    server.work_build = wrapped
+    try:
+        code, r0 = server.layout_api(body)
+        ok(code == 200 and r0.get("cached") is False and r0.get("job") and r0.get("force") is False,
+           f"первая сборка — задание layout, не force: {r0.get('error')}")
+        if r0.get("job"):
+            started.append(r0["job"])
+            j0 = wait_job(r0["job"])
+            ok(j0.get("state") == "done" and not (j0.get("result") or {}).get("error") and (j0.get("done") or 0) > 0
+               and j0.get("total") == j0.get("done") and (wd / "manifest.json").is_file(),
+               f"сборка с прогрессом: state={j0.get('state')} done={j0.get('done')}/{j0.get('total')} "
+               f"{(j0.get('result') or {}).get('message') or (j0.get('log') or [])[-1:]}")
+        (wd / "marker-force.txt").write_text("OLD", encoding="utf-8")
+        built0 = json.loads((wd / "manifest.json").read_text(encoding="utf-8")).get("built_at")
+        code, r1 = server.layout_api(body)
+        ok(code == 200 and r1.get("cached") is True and not r1.get("job")
+           and (wd / "marker-force.txt").is_file(),
+           "тот же ключ без force — из кеша, файлы на месте")
+        hold["go"] = False
+        hold["in"].clear()
+        hold["arm"] = True
+        code, rf = server.layout_api({**body, "force": True})
+        if rf.get("job"):
+            started.append(rf["job"])
+        seen = hold["in"].wait(20)
+        busy = server.busy_payload()
+        prog = server.progress_payload()
+        jid = rf.get("job")
+        ok(code == 200 and rf.get("cached") is False and rf.get("force") is True and seen and jid,
+           f"force ставит задание, не отдаёт кеш: {code} {rf.get('error')}")
+        ok(any(j.get("id") == jid and j.get("kind") == "layout" and "done" in j and "total" in j
+               for j in busy.get("jobs") or []),
+           f"force виден в /api/busy как layout: {[j.get('kind') for j in busy.get('jobs') or []]}")
+        ok(any(j.get("id") == jid and j.get("kind") == "layout" and j.get("lane") == "processing"
+               for j in prog.get("jobs") or []),
+           "force виден в ходе заданий (очередь обработки), kind=layout")
+        ok((server.JOBS.get(jid) or {}).get("title", "").startswith("Пересборка раскладки"),
+           "у задания заголовок пересборки")
+        hold["go"] = True
+        jf = wait_job(jid) if jid else {"state": "nojob"}
+        built1 = json.loads((wd / "manifest.json").read_text(encoding="utf-8")).get("built_at") if (wd / "manifest.json").is_file() else None
+        trashed = list((out.parent / "_trash").rglob("marker-force.txt"))
+        ok(jf.get("state") == "done" and (jf.get("result") or {}).get("reused") is False
+           and (jf.get("result") or {}).get("force") is True and not (jf.get("result") or {}).get("error")
+           and (wd / "manifest.json").is_file() and not (wd / "marker-force.txt").exists()
+           and trashed and trashed[0].read_text(encoding="utf-8") == "OLD",
+           f"force пересобрал, старый файл в корзине, не стёрт: reused={(jf.get('result') or {}).get('reused')} "
+           f"built {built0} -> {built1} trash={bool(trashed)} {(jf.get('result') or {}).get('message')}")
+        items = trash.list_trash(out)
+        ok(any(it.get("type") == "layout" and it.get("chapter") == "force-ch" for it in items),
+           f"корзина показывает раскладку: {[{k: it.get(k) for k in ('type', 'chapter', 'note')} for it in items]}")
+        code, r2 = server.layout_api(body)
+        ok(code == 200 and r2.get("cached") is True and not r2.get("job"), "после force тот же ключ снова из кеша")
+        mt = (wd / "manifest.json").stat().st_mtime_ns
+        ntrash = len([p for p in (out.parent / "_trash").iterdir()]) if (out.parent / "_trash").is_dir() else 0
+        duplex.active_pending = lambda root: [{"id": "smkforce", "name": server.work_rel("force-ch"), "state": "flip", "dry_run": False}]
+        try:
+            code, rb = server.layout_api({**body, "force": True})
+            ok(code == 409 and "оборот" in str(rb.get("error") or "") and not rb.get("job")
+               and (wd / "manifest.json").stat().st_mtime_ns == mt
+               and len(list((out.parent / "_trash").iterdir())) == ntrash,
+               f"ожидание оборота: отказ, сборка не тронута: {code} {rb.get('error')}")
+        finally:
+            duplex.active_pending = real_ap
+        server.JOBS["fakep"] = {"id": "fakep", "state": "running", "kind": "print", "log": ["печатаю force-ch"], "result": {}, "started": time.time()}
+        try:
+            code, rp = server.layout_api({**body, "force": True})
+            ok(code == 409 and "печатается" in str(rp.get("error") or "") and not rp.get("job"),
+               f"идёт печать: отказ: {code} {rp.get('error')}")
+        finally:
+            server.JOBS.pop("fakep", None)
+        plant_sheet_cache(b"LAY")
+        up = cache / "blobs" / "upscale" / "keep.png"
+        up_mt = up.stat().st_mtime_ns
+        dropped = pipeline.drop_sheet_cache("force-ch", out)
+        ok(dropped.get("moved", 0) >= 1 and dropped.get("page_cache_kept") is True
+           and up.is_file() and up.read_bytes() == b"UPAGE" and up.stat().st_mtime_ns == up_mt
+           and (cache / "blobs" / "final" / "keep.png").is_file()
+           and (cache / "index" / "ab" / "keep.json").is_file()
+           and (cache / "pages" / "force-ch" / "p.json").is_file()
+           and (cache / "state.json").is_file()
+           and not (cache / "blobs" / "layout" / "old.png").exists()
+           and not (cache / "blobs" / "dither" / "old.png").exists()
+           and not (cache / "sheets" / "force-ch" / "old.pdf").exists(),
+           f"кеш листов сброшен, page-шаги целы: {dropped}")
+        ok(any(p.read_bytes() == b"LAY" for p in (out.parent / "_trash").rglob("old.png")),
+           "старый кеш раскладки конвейера лежит в корзине")
+        plant_sheet_cache(b"LAY2")
+        up_mt = (cache / "blobs" / "upscale" / "keep.png").stat().st_mtime_ns
+        pipeline.is_active = lambda cfg=None: True
+        pipeline.process_files = spy_pages
+        code, rpipe = server.layout_api({**body, "force": True})
+        if rpipe.get("job"):
+            started.append(rpipe["job"])
+            jp = wait_job(rpipe["job"])
+        else:
+            jp = {"result": rpipe}
+        ok(code == 200 and pipe_calls == [False] and (jp.get("result") or {}).get("reused") is False
+           and not (jp.get("result") or {}).get("error")
+           and (cache / "blobs" / "upscale" / "keep.png").is_file()
+           and (cache / "blobs" / "upscale" / "keep.png").stat().st_mtime_ns == up_mt
+           and (cache / "blobs" / "final" / "keep.png").read_bytes() == b"FINAL"
+           and not (cache / "blobs" / "layout" / "old.png").exists()
+           and not (cache / "sheets" / "force-ch" / "old.pdf").exists()
+           and any(p.read_bytes() == b"LAY2" for p in (out.parent / "_trash").rglob("old.png"))
+           and any("кеш листов конвейера" in str(x) for x in (jp.get("log") or [])),
+           f"пресет: листы сброшены, descreen/апскейл/кривая не пересчитывались (from_scratch={pipe_calls}): "
+           f"{(jp.get('result') or {}).get('message')} log={(jp.get('log') or [])[-3:]}")
+        manp = json.loads((wd / "manifest.json").read_text(encoding="utf-8"))
+        ok((manp.get("pipeline") or {}).get("preset") is not None or any((s.get("pipeline") == "off") for s in manp.get("sheet_list") or []),
+           f"пересборка прошла путём конвейера: pipeline={manp.get('pipeline')} sheet={((manp.get('sheet_list') or [{}])[0].get('pipeline'))}")
+    except Exception:
+        traceback.print_exc()
+        FAILS.append("force_layout: исключение")
+    finally:
+        hold["go"] = True
+        hold["arm"] = False
+        server.work_build = real_wb
+        pipeline.is_active = real_active
+        pipeline.process_files = real_pf
+        duplex.active_pending = real_ap
+        server.JOBS.pop("fakep", None)
+        for jid in started:
+            wait_job(jid, timeout=30)
+            server.JOBS.pop(jid, None)
+        for k in list(server.LAYOUT_JOBS):
+            if str(k).startswith("force-ch:"):
+                server.LAYOUT_JOBS.pop(k, None)
+        server.CFG.update(prev_cfg)
+        if old_env is None:
+            os.environ.pop("MANGAPARSER_PIPELINE_CACHE", None)
+        else:
+            os.environ["MANGAPARSER_PIPELINE_CACHE"] = old_env
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def descreen_gate_checks():
     """Активный пресет конвейера не блокирует печать сверкой старой галочки «Сглаживать скринтоны»."""
     from print_layout import pipeline, server
@@ -2694,6 +2917,7 @@ def descreen_gate_checks():
 def main():
     static_checks()
     descreen_gate_checks()
+    force_layout_checks()
     tmp = Path(tempfile.mkdtemp(prefix="mp_smoke_"))
     print("== временная папка", tmp)
     try:

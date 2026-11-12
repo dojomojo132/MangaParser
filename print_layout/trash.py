@@ -158,6 +158,27 @@ def delete_sheets(out_root: Path, name: str, sheets: list[int]) -> dict:
         return {"ok": True, "trash": d.name, "sheets": len(keep), "removed": sorted(x["index"] for x in gone)}
 
 
+def archive_paths(out_root: Path, paths: list, *, note: str = "", chapter: str = "") -> dict:
+    """Перенести существующие файлы/папки в корзину. Ничего не стирается.
+
+    Для принудительной пересборки раскладки: прежняя сборка и кеш листов конвейера
+    уезжают в print_out/_trash, а не удаляются.
+    """
+    srcs = [Path(p) for p in paths if Path(p).exists()]
+    if not srcs:
+        return {"ok": True, "trash": None, "files": []}
+    with _LOCK:
+        d = _new_dir(out_root)
+        files: list = []
+        for i, src in enumerate(srcs):
+            _move(src, d / "moved" / f"{i:02d}-{src.name}", files, "layout")
+        man = {"id": d.name, "type": "layout", "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+               "note": note, "name": chapter or (srcs[0].name if srcs else ""), "chapter": chapter,
+               "sheets": [], "files": files}
+        _write(d, man)
+        return {"ok": True, "trash": d.name, "path": str(d), "files": files}
+
+
 def list_trash(out_root: Path) -> list:
     out = []
     root = trash_root(out_root)
@@ -180,6 +201,11 @@ def list_trash(out_root: Path) -> list:
             it["bundles"] = [{"name": n, "title": r.get("title")} for n, r in lb["bundles"].items()]
             if m.get("project"):
                 it["project"] = m["project"]
+        elif m.get("type") == "layout":
+            it["name"] = m.get("chapter") or m.get("name") or ""
+            it["chapter"] = it["name"]
+            it["note"] = m.get("note") or ""
+            it["sheets"] = []
         else:
             it["name"], it["sheets"] = m["name"], m["sheets"]
         out.append(it)
@@ -195,7 +221,14 @@ def restore(input_root: Path, out_root: Path, tid: str) -> dict:
         m = json.loads(p.read_text(encoding="utf-8"))
         if m.get("restored_at"):
             raise ValueError("уже восстановлено")
-        if m["type"] == "items":
+        if m["type"] == "layout":
+            busy = [f["from"] for f in m["files"] if Path(f["from"]).exists()]
+            if busy:
+                raise ValueError("на старом месте уже есть сборка — восстановить поверх нельзя")
+            for f in m["files"]:
+                Path(f["from"]).parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(f["to"], f["from"])
+        elif m["type"] == "items":
             for pid_ in (m["library"].get("projects") or {}):
                 if pid_ in library.load(out_root)["projects"]:
                     raise ValueError(f"проект {pid_} уже есть в библиотеке — восстановить нельзя")

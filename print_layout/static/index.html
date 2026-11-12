@@ -200,6 +200,7 @@ select,.num{background:var(--bg);border:1px solid var(--line);border-radius:7px;
 .btn.big{width:100%;padding:14px;font-size:15px}
 .hint{font-size:12px;color:var(--muted);margin-top:8px;text-align:center}
 .rebuild{font-size:12px;color:var(--accent2);display:none}.rebuild.on{display:inline}
+#layForce{width:100%;margin:0 0 8px}
 /* ---------- лайтбокс ---------- */
 .lb{position:fixed;inset:0;background:rgba(8,9,11,.94);display:none;z-index:50;flex-direction:column}
 .lb.on{display:flex}
@@ -813,6 +814,7 @@ html.lvblur{--cblur:14px}
     </div>
     <div class="sec" id="layoutSec">
       <h3>Раскладка <span class="rebuild" id="rebuilding">· пересборка…</span></h3>
+      <button type="button" class="btn primary" id="layForce" title="Собрать раскладку заново с текущими настройками, не беря готовую из кеша. Старая сборка уйдёт в корзину.">Пересобрать раскладку</button>
       <div class="row"><label>Порядок</label>
         <div class="seg" id="order"><button data-v="auto" class="on" title="по сайту главы (.source.json); у склейки — по большинству глав">авто</button><button data-v="ltr" title="первая страница слева">слева направо</button><button data-v="rtl" title="первая страница справа (японский порядок)">справа налево</button></div></div>
       <div class="ohint" id="orderHint"></div>
@@ -1490,7 +1492,7 @@ function authSummary(a){
 
 /* ---------- карточки «нужен вход» / «новый сайт» ---------- */
 function failSteps(){document.querySelectorAll('.step').forEach((e,i)=>e.className='step'+(i===0?' fail':''));$('pbar').style.width='0%'}
-function clearChapterView(){C=null;C0=null;cur=null;sel.clear();$('grid').innerHTML='';document.querySelectorAll('.ch').forEach(e=>e.classList.remove('sel'));renderCover();summary()}
+function clearChapterView(){C=null;C0=null;cur=null;sel.clear();$('grid').innerHTML='';document.querySelectorAll('.ch').forEach(e=>e.classList.remove('sel'));renderCover();summary();layForceSync()}
 function showNotice(){
   const n=$('notice');if(!notice){n.className='notice';n.innerHTML='';$('empty').style.display=C?'none':'block';return}
   $('empty').style.display='none';
@@ -1736,7 +1738,7 @@ async function openChapter(name,keepSel){
   const LEG=!!C.options&&(!C.options.size||C.options.size==='standard');legacyNote(LEG);
   if(C.options){$('marks').value=(LEG&&C.options.marks==='corners')?'through':(C.options.marks||'through');$('psize').value=C.options.size==='book'?'book:'+(C.options.book_format||'145x205'):(LEG?'max_a4':C.options.size);$('margin').value=C.options.margin_mm;$('pimpo').value='pages';$('spreads').checked=!!C.options.spreads_alone;if(C.options.page_numbers!=null)$('pnums').checked=C.options.page_numbers!==false;if(C.options.side_marks!=null)$('sides').checked=C.options.side_marks!==false;
     setSeg('cover',C.options.cover||'none');$('cstyle').value=C.options.cover_style||'classic';coverPage=C.options.cover_page||0}
-  render();
+  render();layForceSync();
 }
 
 const RDN={rtl:'справа налево',ltr:'слева направо'};
@@ -2064,11 +2066,28 @@ $('url').addEventListener('keydown',e=>{if(e.key==='Enter')$('run').click()});
 
 /* t281: единый путь сборки/пересборки - /api/layout (кеш); прежний /api/build в корень a4 из панели не вызывается */
 function rebuild(){if(!cur)return;return loadLayout()}
+function layForceSync(){
+  const b=$('layForce'); if(!b)return;
+  const pages=!cur||impVal()==='pages';
+  const busyLay=$('rebuilding')&&$('rebuilding').classList.contains('on');
+  b.disabled=pages||!!LAYLOCK||!!busyLay;
+  b.title=LAYLOCK?('Нельзя пересобрать: '+LAYLOCK.reason)
+    :(pages?'Выберите главу и режим раскладки (не «Одиночные страницы»)'
+      :'Собрать раскладку заново с текущими настройками, не беря готовую из кеша. Старая сборка уйдёт в корзину.');
+}
+async function forceLayout(){
+  if(!cur)return toast('Сначала выберите главу',true);
+  if(impVal()==='pages')return toast('Сначала выберите раскладку — не «Одиночные страницы».',true);
+  if(LAYLOCK)return toast('Нельзя пересобрать: '+LAYLOCK.reason,true);
+  if(!confirm('Пересобрать раскладку этой главы с текущими настройками?\n\nГотовая сборка из кеша не используется — листы соберутся заново.\nСтарая сборка уйдёт в корзину (print_out\\_trash) и не удалится.\n\nЕсли включён конвейер, сбросится кеш листов (раскладка, дизеринг, PDF).\nТяжёлая обработка страниц (descreen, апскейл, кривая) берётся из кеша и не пересчитывается.'))return;
+  const b=$('layForce'); if(b)b.disabled=true;
+  try{await loadLayout({force:true})}finally{layForceSync()}
+}
 function legacyNote(on){const h=$('legacyHint');if(h)h.style.display=on?'':'none'}
 function scheduleRebuild(){clearTimeout(rebuildT);if(C)rebuildT=setTimeout(loadLayout,400)}
 /* ---------- раскладка на лету + кеш (print_out/a4/_cache/<глава>/<ключ>) ---------- */
-/* t286: сборка всегда динамическая (собирается заново при открытии/смене параметров). «Пересобрать» нет.
-   Плашка - только для ЗАФИКСИРОВАННОЙ сборки: по ней идёт печать / есть задание в очереди / дуплекс не закончен. */
+/* t286: тот же отпечаток берётся из кеша. «Пересобрать раскладку» шлёт force=true и собирает заново.
+   Плашка - для ЗАФИКСИРОВАННОЙ сборки: по ней идёт печать / есть задание в очереди / дуплекс не закончен. */
 let LAYSTALE=null,LAYLOCK=null;
 function layStateUi(r){const p=$('layStale');if(!p)return;LAYLOCK=r&&r.locked||null;LAYSTALE=LAYLOCK&&LAYLOCK.stale||null;
   if(!LAYLOCK){p.style.display='none';return}
@@ -2564,17 +2583,20 @@ document.addEventListener('change',ev=>{if(ev.target.closest&&ev.target.closest(
   const pp=pipeProcess;pipeProcess=async function(){const x=await pp.apply(this,arguments);schedProcStatus(100);return x};
   const sp=savePipePreset;savePipePreset=async function(){const x=await sp.apply(this,arguments);schedProcStatus(100);return x};
 })();
-async function loadLayout(){
-  if(!cur||!C0)return;const m=impVal();
-  if(m==='pages'){laySeq++;showPages();return}
-  const seq=++laySeq,t0=performance.now(),body=layoutBody();
+async function loadLayout(opt){
+  if(!cur||!C0){layForceSync();return}const m=impVal();
+  if(m==='pages'){laySeq++;showPages();layForceSync();return}
+  const seq=++laySeq,t0=performance.now(),force=!!(opt&&opt.force===true),body=layoutBody();
+  if(force)body.force=true;
+  const poll=layoutBody();
   try{let r=await api('/api/layout',body);
-    for(let n=0;!r.cached&&n<3;n++){$('rebuilding').classList.add('on');
+    for(let n=0;!r.cached&&n<3;n++){$('rebuilding').classList.add('on');layForceSync();
       if(C){$('grid').innerHTML='<div class="empty"><b>Собираю листы…</b><br>режим: '+esc($('pimpo').selectedOptions[0].textContent)+'</div>'}
       const j=await waitJob(r.job);
       if(j.result&&j.result.error){if(seq===laySeq)toast('Ошибка сборки: '+(j.result.message||j.result.error),true);return}
+      if(j.result&&j.result.locked){if(seq===laySeq)toast('Нельзя пересобрать: '+j.result.locked,true);return}
       if(seq!==laySeq)return;
-      r=await api('/api/layout',body)}
+      r=await api('/api/layout',poll)}
     if(seq!==laySeq)return;
     const info=r.info;LK=r.key;VIEW=r.draft?'draft':'normal';
     C=r.draft?{...C0,...info.draft,built:true,status:C0.status,options:C0.options,cover:null}:{...C0,...info,page_views:C0.page_views,built:true};
@@ -2583,10 +2605,12 @@ async function loadLayout(){
     LAYT.cached=r.cached&&ms<1500?LAYT.cached:LAYT.cached;
     layStateUi(r);
     $('subtitle').textContent+=r.locked?' · зафиксирована (идёт печать)':` · ${$('rebuilding').classList.contains('on')?'собрано':'актуальна'} за ${ms<1000?ms+' мс':(ms/1000).toFixed(1)+' с'}`+(!$('rebuilding').classList.contains('on')&&r.built_s!=null?' (сборка '+r.built_s+' с)':'')}
-  catch(e){if(seq===laySeq)toast('Ошибка раскладки: '+e.message,true)}
-  finally{if(seq===laySeq){$('rebuilding').classList.remove('on');summary()}}
+  catch(e){if(seq===laySeq)toast(force?e.message:('Ошибка раскладки: '+e.message),true)}
+  finally{if(seq===laySeq){$('rebuilding').classList.remove('on');summary();layForceSync()}}
 }
 $('pimpo').addEventListener('change',loadLayout);
+if($('layForce'))$('layForce').onclick=forceLayout;
+layForceSync();
 function setSeg(id,v){$(id).querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.v===v))}
 function setOrder(v){setSeg('order',v);orderHint()}
 $('cover').onclick=e=>{const b=e.target.closest('button');if(!b)return;setSeg('cover',b.dataset.v);renderCover();scheduleRebuild()};
@@ -2720,8 +2744,9 @@ $('delSheets').onclick=()=>{if(!C||!C.built||!sel.size||VIEW==='draft')return;co
   async()=>{const r=await api('/api/delete-sheets',{chapter:name,sheets:ss,confirm:true});sel.clear();toast(`Убрано листов: ${r.removed.length}, осталось ${r.sheets} (${r.trash})`);await loadList();await openChapter(name)});
   $('d2o').textContent='Удалить листы';$('d2o').style.background='#c0392b'};
 async function openTrash(){let r;try{r=await api('/api/trash')}catch(e){toast(e.message,true);return}
-  const row=t=>`<li style="margin:6px 0"><b>${esc(t.created_at)}</b> · ${t.type==='sheets'?`листы ${t.sheets.join(', ')} из «${esc(t.name)}»`:
-    (t.project?`<b>проект «${esc(t.project.title||t.project.id)}»</b> — `:'')+[...t.chapters.map(c=>esc(c.title||c.name)),...t.bundles.map(b=>'склейка '+esc(b.title||b.name))].join(', ')}
+  const row=t=>`<li style="margin:6px 0"><b>${esc(t.created_at)}</b> · ${t.type==='sheets'?`листы ${(t.sheets||[]).join(', ')} из «${esc(t.name)}»`:
+    t.type==='layout'?`раскладка «${esc(t.chapter||t.name||'')}»${t.note?' · '+esc(t.note):''}`:
+    (t.project?`<b>проект «${esc(t.project.title||t.project.id)}»</b> — `:'')+[...(t.chapters||[]).map(c=>esc(c.title||c.name)),...(t.bundles||[]).map(b=>'склейка '+esc(b.title||b.name))].join(', ')}
     <button class="btn" data-rest="${esc(t.id)}" style="margin-left:8px">Восстановить</button></li>`;
   dlg(`<h3>Корзина</h3><div class="note">${esc(r.root)}</div>${r.items.length?`<ul class="dellist">${r.items.map(row).join('')}</ul>`:'<p>Пусто.</p>'}`,async()=>{});
   $('d2o').textContent='Закрыть';
