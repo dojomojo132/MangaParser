@@ -1209,6 +1209,8 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
         if log:
             log(msg)
 
+    # from_scratch остаётся False: descreen / апскейл / кривая берутся из кеша страниц.
+    # Пересчитываются только листы (раскладка, дизеринг, PDF) — их кеш сбрасывает пересборка.
     recs = process_files(src_pages, chapter=name, log=_log, progress=progress)
     new_pages = []
     new_labels = dict(labels)
@@ -1772,6 +1774,65 @@ def _human_bytes(n: int) -> str:
             return f"{x:.1f} {unit}".replace(".0 ", " ")
         x /= 1024
     return f"{n} Б"
+
+
+# Кеш листов конвейера (раскладка / дизер / PDF). Page-шаги сюда не входят.
+SHEET_BLOB_KINDS = ("layout", "dither", "pdf", "sheets")
+SHEET_TOP_DIRS = ("layout", "dither", "pdf", "sheets")
+# Тяжёлая постраничная обработка: эти каталоги drop_sheet_cache не трогает.
+PAGE_CACHE_KEEP = ("blobs/upscale", "blobs/final", "blobs/descreen", "blobs/finish", "index", "pages", "state.json")
+
+
+def drop_sheet_cache(chapter: str | None = None, out_root: Path | None = None) -> dict:
+    """Сбросить кеш шагов «раскладка / дизеринг / PDF».
+
+    Блобы page-шагов (descreen, апскейл, кривая, итог) и индекс обработки не трогаем.
+    Найденное переносится в корзину (print_out/_trash), а не стирается.
+    """
+    if chapter and (chapter != Path(chapter).name or chapter in (".", "..")):
+        chapter = None
+    root = cache_root()
+    targets: list[Path] = []
+    if root.is_dir():
+        blobs = root / "blobs"
+        for kind in SHEET_BLOB_KINDS:
+            p = blobs / kind
+            if p.exists():
+                targets.append(p)
+        for name in SHEET_TOP_DIRS:
+            p = root / name
+            if not p.exists():
+                continue
+            if chapter:
+                sub = p / chapter
+                if sub.exists():
+                    targets.append(sub)
+            else:
+                targets.append(p)
+    # не уносим каталог, если уже уносим его родителя
+    kept_targets: list[Path] = []
+    for p in targets:
+        if any(p != q and q in p.parents for q in targets):
+            continue
+        kept_targets.append(p)
+    if not kept_targets:
+        return {"ok": True, "moved": 0, "trash": None, "page_cache_kept": True, "kept": list(PAGE_CACHE_KEEP)}
+    note = "кеш листов конвейера" + (f" «{chapter}»" if chapter else "") + " (раскладка, дизеринг, PDF)"
+    if out_root is not None:
+        from . import trash as _trash
+        rec = _trash.archive_paths(Path(out_root), kept_targets, note=note, chapter=chapter or "")
+        return {"ok": True, "moved": len(rec.get("files") or []), "trash": rec.get("trash"),
+                "page_cache_kept": True, "kept": list(PAGE_CACHE_KEEP)}
+    sink = root / f".sheet-trash-{time.strftime('%Y%m%d-%H%M%S')}"
+    n = 2
+    while sink.exists():
+        sink = root / f".sheet-trash-{time.strftime('%Y%m%d-%H%M%S')}-{n}"
+        n += 1
+    sink.mkdir(parents=True)
+    for i, src in enumerate(kept_targets):
+        shutil.move(str(src), str(sink / f"{i:02d}-{src.name}"))
+    return {"ok": True, "moved": len(kept_targets), "trash": str(sink), "page_cache_kept": True,
+            "kept": list(PAGE_CACHE_KEEP)}
 
 
 def cache_clear() -> dict:

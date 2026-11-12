@@ -160,6 +160,23 @@ def busy_payload() -> dict:
     return out
 
 
+def progress_payload() -> dict:
+    """Панель хода: задания очереди и фоновые работы (сборка, раскладка, …) со своим прогрессом."""
+    q = queue()
+    qt, qjobs = [], set()
+    if q:
+        for t in sorted([x for x in q.data["tasks"] if x.get("state") in tasks.ACTIVE], key=lambda x: x.get("order", 0)):
+            v = q.view(t)
+            qjobs.add(t.get("job"))
+            qt.append({k: v.get(k) for k in ("id", "kind", "title", "state", "state_label", "progress", "position",
+                                             "not_before", "stopping")})
+    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "threads", "title", "lane")} |
+            {"running_s": round(time.time() - j.get("started", time.time())),
+             "position": (PROC_WAIT.index(j["id"]) + 1) if j.get("id") in PROC_WAIT and j.get("stage") == "queued" else None}
+            for j in list(JOBS.values()) if j.get("state") == "running" and j.get("id") not in qjobs]
+    return {"ok": True, "tasks": qt, "jobs": jobs}
+
+
 def delete_conflicts(names: list[str]) -> dict:
     """Что из удаляемого сейчас в очереди/качается/собирается/печатается -> {имя: причина}."""
     lib = library.load(CFG["out"])
@@ -1797,22 +1814,35 @@ def _carry_state(old: Path, new: Path) -> None:
             shutil.copy2(f, new / f.name)
 
 
-def _swap_dir(src: Path, dst: Path, base: Path) -> None:
-    """Заменить dst на src (всё внутри _cache/<имя>/): старое убираем во временное имя и удаляем; нигде больше ничего не трогаем."""
+def _swap_dir(src: Path, dst: Path, base: Path, *, retire: str | None = None, chapter: str = "") -> None:
+    """Заменить dst на src (всё внутри _cache/<имя>/).
+
+    Без retire старое уходит во временное имя и удаляется (обычная пересборка при смене параметров).
+    retire — подпись для корзины: старая сборка переносится в print_out/_trash и не стирается
+    (кнопка «Пересобрать раскладку»).
+    """
     import shutil
     assert base in dst.parents or dst.parent == base, dst
     old = None
     if dst.exists():
-        old = base / f".old-{uuid.uuid4().hex[:6]}"
-        _retry(lambda: dst.rename(old))
+        if retire:
+            trash.archive_paths(CFG["out"], [dst], note=retire, chapter=chapter or dst.name)
+        else:
+            old = base / f".old-{uuid.uuid4().hex[:6]}"
+            _retry(lambda: dst.rename(old))
     dst.parent.mkdir(parents=True, exist_ok=True)
     _retry(lambda: shutil.move(str(src), str(dst)))
     if old is not None:
         shutil.rmtree(old, ignore_errors=True)
 
 
-def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress) -> dict:
-    """Собирает (если отпечаток не совпал) в рабочую папку главы через временную папку и подмену."""
+def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress, force: bool = False) -> dict:
+    """Собирает (если отпечаток не совпал) в рабочую папку главы через временную папку и подмену.
+
+    force=True — не брать готовую сборку этого ключа. Старая уезжает в корзину.
+    При активном пресете конвейера сбрасывается только кеш листов (раскладка, дизер, PDF);
+    descreen / апскейл / кривая остаются в кеше страниц (process_files без from_scratch).
+    """
     import shutil
     base = CFG["out"] / "_cache" / nm
     work = base / WORK_KEY
@@ -1821,11 +1851,19 @@ def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress) 
         fpf = work / ".fp.json"
         fp = _read_json(fpf) or {}
         mf = work / nm / ("draft/manifest.json" if draft else "manifest.json")
-        if fp.get(mode) == key and mf.is_file():
+        if not force and fp.get(mode) == key and mf.is_file():
             return {"problems": (_read_json(mf) or {}).get("problems"), "reused": True}
         lk = print_lock(nm)
         if lk and (not lk["rels"] or work_rel(nm) in lk["rels"]):
             return {"locked": lk["reason"], "problems": None}
+        if force:
+            try:
+                from . import pipeline as _pipe
+                if _pipe.is_active():
+                    _pipe.drop_sheet_cache(nm, CFG["out"])
+                    log("[layout] кеш листов конвейера (раскладка, дизеринг, PDF) сброшен; descreen, апскейл и кривая берутся из кеша")
+            except Exception as e:  # noqa: BLE001
+                log(f"[layout] не удалось сбросить кеш листов: {e}")
         if base.is_dir():  # остатки прерванных сборок
             for x in base.glob(".stage-*"):
                 shutil.rmtree(x, ignore_errors=True)
@@ -1839,23 +1877,35 @@ def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress) 
             if lk and (not lk["rels"] or work_rel(nm) in lk["rels"]):
                 return {"locked": lk["reason"], "problems": None}
             new = stage / nm
+            note = f"прежняя раскладка «{nm}» ({'черновик' if draft else 'обычная'})" if force else None
             if draft:
                 _carry_state(work / nm / "draft", new / "draft")
                 if not (work / nm).is_dir():
                     (work / nm).mkdir(parents=True, exist_ok=True)
-                _swap_dir(new / "draft", work / nm / "draft", base)
+                _swap_dir(new / "draft", work / nm / "draft", base, retire=note, chapter=nm)
             else:
                 _carry_state(work / nm, new)
                 od = work / nm / "draft"
                 if od.is_dir() and not (new / "draft").exists():
                     shutil.move(str(od), str(new / "draft"))  # черновик (отдельная сборка) остаётся рядом
-                _swap_dir(new, work / nm, base)
+                _swap_dir(new, work / nm, base, retire=note, chapter=nm)
             fp[mode] = key
             fp[mode + "_s"] = round(time.time() - t0, 1)
+            fpf.parent.mkdir(parents=True, exist_ok=True)
             fpf.write_text(json.dumps(fp, ensure_ascii=False), encoding="utf-8")
-            return {"problems": res.get("problems"), "reused": False}
+            return {"problems": res.get("problems"), "reused": False, "force": force}
         finally:
             shutil.rmtree(stage, ignore_errors=True)
+
+
+def layout_force_block(nm: str) -> str | None:
+    """Почему «Пересобрать раскладку» нельзя: уже идёт сборка, печать или ждёт оборота."""
+    if layout_building(nm):
+        return "раскладка этой главы уже собирается"
+    lk = print_lock(nm)
+    if lk:
+        return lk["reason"]
+    return rebuild_block(nm)
 
 
 def rebuild_block(nm: str) -> str | None:
@@ -1909,6 +1959,63 @@ def exec_download_or_rebuild(t: dict, **kw) -> dict:
     if t.get("sub") == "rebuild":
         return exec_rebuild(t, **kw)
     return exec_download(t, **kw)
+
+
+def layout_api(body: dict) -> tuple[int, dict]:
+    """POST /api/layout. force=true — пересобрать текущую главу, не беря кеш этого ключа.
+
+    Задание обычное (kind=layout): видно в /api/busy и в панели хода, со стадией и прогрессом.
+    Пока по главе идёт печать или она ждёт оборота — 409 и понятный текст, сборка не трогается.
+    """
+    d = find_item(body["chapter"])
+    nm = d["id"] if isinstance(d, dict) else d.name
+    opts = opts_from(body)
+    key = layout_key(d, opts)
+    draft = opts.imposition == "draft-saddle"
+    mfn = "draft/manifest.json" if draft else "manifest.json"
+    force = bool(body.get("force"))
+    if force:
+        why = layout_force_block(nm)
+        if why:
+            msg = "Нельзя пересобрать: " + why
+            return 409, {"ok": False, "error": msg, "message": msg, "locked": True}
+    lk = print_lock(nm)
+    if lk and not force:
+        for rel in [*lk["rels"], work_rel(nm)]:
+            if (CFG["out"] / rel / mfn).is_file():
+                m = _read_json(CFG["out"] / rel / mfn) or {}
+                fk = rel.split("/")[2] if rel.startswith("_cache/") else None
+                fpd = work_fp(nm) if fk == WORK_KEY else {}
+                same = fk == WORK_KEY and fpd.get("draft" if draft else "normal") == key
+                return 200, {"ok": True, "cached": True, "key": fk, "cur_key": key, "draft": draft,
+                             "locked": {"reason": lk["reason"], "current": same, "stale": build_stale(m, opts)},
+                             "info": chapter_info(d, full=True, rel=rel)}
+    rel = work_rel(nm)
+    fpd = work_fp(nm)
+    if not force and fpd.get("draft" if draft else "normal") == key and (CFG["out"] / rel / mfn).is_file():
+        m = _read_json(CFG["out"] / rel / mfn) or {}
+        return 200, {"ok": True, "cached": True, "key": WORK_KEY, "cur_key": key, "draft": draft,
+                     "built_s": fpd.get(("draft" if draft else "normal") + "_s"),
+                     "info": chapter_info(d, full=True, rel=rel)}
+    jk = f"{nm}:{key}"
+    jid = LAYOUT_JOBS.get(jk)
+    if jid and JOBS.get(jid, {}).get("state") == "running":
+        return 200, {"ok": True, "cached": False, "key": WORK_KEY, "job": jid, "force": force}
+    jid, job = new_job("layout")
+    job["title"] = ("Пересборка раскладки: " if force else "Раскладка: ") + nm
+    LAYOUT_JOBS[jk] = jid
+
+    def _go():
+        t0 = time.time()
+        if force:
+            job["log"].append("пересборка без кеша раскладки")
+        r_ = work_build(d, nm, opts, key, draft, lambda *x: job["log"].append(" ".join(map(str, x))), _progress(job), force=force)
+        if r_.get("locked"):
+            return {"ok": True, "locked": r_["locked"], "chapter": nm, "key": WORK_KEY, "force": force}
+        return {"ok": True, "problems": r_.get("problems"), "chapter": nm, "key": WORK_KEY,
+                "reused": r_.get("reused"), "force": force, "seconds": round(time.time() - t0, 1)}
+    run_job(job, _go)
+    return 200, {"ok": True, "cached": False, "key": WORK_KEY, "job": jid, "force": force}
 
 
 def psess_of(path: Path) -> dict:
@@ -4283,20 +4390,7 @@ class H(BaseHTTPRequestHandler):
                 nm = (parse_qs(urlparse(self.path).query).get("name") or [None])[0]
                 return self._json({"ok": True, "tasks": [bottasks.view(t) for t in bottasks.list_tasks(CFG["out"], nm)]})
             if path == "/api/progress":
-                # панель хода: каждое задание очереди и каждая фоновая работа (сборка/склейка/...) со своим прогрессом
-                q = queue()
-                qt, qjobs = [], set()
-                if q:
-                    for t in sorted([x for x in q.data["tasks"] if x.get("state") in tasks.ACTIVE], key=lambda x: x.get("order", 0)):
-                        v = q.view(t)
-                        qjobs.add(t.get("job"))
-                        qt.append({k: v.get(k) for k in ("id", "kind", "title", "state", "state_label", "progress", "position",
-                                                         "not_before", "stopping")})
-                jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "threads", "title", "lane")} |
-                        {"running_s": round(time.time() - j.get("started", time.time())),
-                         "position": (PROC_WAIT.index(j["id"]) + 1) if j.get("id") in PROC_WAIT and j.get("stage") == "queued" else None}
-                        for j in list(JOBS.values()) if j.get("state") == "running" and j.get("id") not in qjobs]
-                return self._json({"ok": True, "tasks": qt, "jobs": jobs})
+                return self._json(progress_payload())
             if path.startswith("/api/job/"):
                 jid = path.rsplit("/", 1)[-1]
                 job = JOBS.get(jid)
@@ -4411,48 +4505,11 @@ class H(BaseHTTPRequestHandler):
                     "chapter": nm})
                 return self._json({"ok": True, "job": jid})
             if path == "/api/layout":
-                # t286: динамическая сборка. Раскладка = текущий код + текущие настройки + параметры из запроса; собирается
-                # в рабочую папку главы (WORK_KEY), старые сборки из _cache не подставляются, «Пересобрать» нет.
-                # Исключение - сборка зафиксирована печатью (print_lock): отдаём её как есть, не перезаписывая.
-                d = find_item(body["chapter"])
-                nm = d["id"] if isinstance(d, dict) else d.name
-                opts = opts_from(body)
-                key = layout_key(d, opts)
-                draft = opts.imposition == "draft-saddle"
-                mfn = "draft/manifest.json" if draft else "manifest.json"
-                lk = print_lock(nm)
-                if lk:
-                    for rel in [*lk["rels"], work_rel(nm)]:
-                        if (CFG["out"] / rel / mfn).is_file():
-                            m = _read_json(CFG["out"] / rel / mfn) or {}
-                            fk = rel.split("/")[2] if rel.startswith("_cache/") else None
-                            fpd = work_fp(nm) if fk == WORK_KEY else {}
-                            same = fk == WORK_KEY and fpd.get("draft" if draft else "normal") == key
-                            return self._json({"ok": True, "cached": True, "key": fk, "cur_key": key, "draft": draft,
-                                               "locked": {"reason": lk["reason"], "current": same, "stale": build_stale(m, opts)},
-                                               "info": chapter_info(d, full=True, rel=rel)})
-                rel = work_rel(nm)
-                fpd = work_fp(nm)
-                if fpd.get("draft" if draft else "normal") == key and (CFG["out"] / rel / mfn).is_file():
-                    m = _read_json(CFG["out"] / rel / mfn) or {}
-                    return self._json({"ok": True, "cached": True, "key": WORK_KEY, "cur_key": key, "draft": draft,
-                                       "built_s": fpd.get(("draft" if draft else "normal") + "_s"), "info": chapter_info(d, full=True, rel=rel)})
-                jk = f"{nm}:{key}"
-                jid = LAYOUT_JOBS.get(jk)
-                if jid and JOBS.get(jid, {}).get("state") == "running":
-                    return self._json({"ok": True, "cached": False, "key": WORK_KEY, "job": jid})
-                jid, job = new_job("layout")
-                LAYOUT_JOBS[jk] = jid
-
-                def _go():
-                    t0 = time.time()
-                    r_ = work_build(d, nm, opts, key, draft, lambda *x: job["log"].append(" ".join(map(str, x))), _progress(job))
-                    if r_.get("locked"):
-                        return {"ok": True, "locked": r_["locked"], "chapter": nm, "key": WORK_KEY}
-                    return {"ok": True, "problems": r_.get("problems"), "chapter": nm, "key": WORK_KEY,
-                            "reused": r_.get("reused"), "seconds": round(time.time() - t0, 1)}
-                run_job(job, _go)
-                return self._json({"ok": True, "cached": False, "key": WORK_KEY, "job": jid})
+                # t286: динамическая сборка в рабочую папку главы (WORK_KEY). Тот же отпечаток — из кеша.
+                # force=true («Пересобрать раскладку») игнорирует кеш этого ключа; старая сборка уходит в корзину.
+                # Сборка зафиксирована печатью / ждёт оборота — force получает 409, без force отдаём как есть.
+                code, payload = layout_api(body)
+                return self._json(payload, code)
             if path == "/api/signature":
                 try:
                     nm = str(body["chapter"]) if body.get("chapter") else None
