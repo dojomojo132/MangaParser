@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -19,6 +20,7 @@ from PIL import Image, ImageFilter
 
 Image.MAX_IMAGE_PIXELS = None
 
+from . import normalize
 from .descreen import descreen_pil_scaled, flatten_rgb, scale_s
 from .dither import apply_dither
 from .pipe_layout import (
@@ -77,6 +79,8 @@ DESCREEN_DEFAULTS = {
 CURVE_B_DEFAULTS = {"T": 50, "k": 0.60, "p": 2.0}
 FINISH_DEFAULTS = {"tone": "soft", "sharp": "soft"}
 LAYOUT_DEFAULTS = {"dpi": 600, "resample": "lanczos", "stretch_max": 1.0}
+# Нормализация размера страниц (normalize.py): один обрезной формат на все листы, поля симметричны, центр = центр листа.
+NORMALIZE_DEFAULTS = {"inner_pad_mm": 0.3, "max_squeeze": 1.02, "spine_white_max_mm": 3.0}
 DITHER_DEFAULTS = {"mode": "jarvis", "threshold": 127}
 PDF_DEFAULTS = {"color": "gray", "bpc": 1, "filter": "flate", "dpi": 600, "quality": 92}
 
@@ -94,6 +98,7 @@ def samsung_steps() -> list[dict]:
         _step("upscale", True, dict(UPSCALE_DEFAULTS)),
         _step("curve_b", True, dict(CURVE_B_DEFAULTS)),
         _step("finish", False, dict(FINISH_DEFAULTS)),
+        _step("normalize", True, dict(NORMALIZE_DEFAULTS)),
         _step("layout", True, dict(LAYOUT_DEFAULTS)),
         _step("dither", True, dict(DITHER_DEFAULTS)),
         _step("pdf", True, dict(PDF_DEFAULTS)),
@@ -121,6 +126,7 @@ def builtin_presets() -> dict:
         _step("upscale", False, dict(UPSCALE_DEFAULTS)),
         _step("curve_b", False, dict(CURVE_B_DEFAULTS)),
         _step("finish", False, dict(FINISH_DEFAULTS)),
+        _step("normalize", True, dict(NORMALIZE_DEFAULTS)),
         _step("layout", True, {"dpi": 300, "resample": "lanczos", "stretch_max": 1.0}),
         _step("dither", False, {"mode": "gray", "threshold": 127}),
         _step("pdf", True, {"color": "rgb", "bpc": 8, "filter": "jpeg", "quality": 92, "dpi": 300}),
@@ -187,6 +193,20 @@ def step_on(preset: dict, sid: str) -> bool:
 def step_params(preset: dict, sid: str) -> dict:
     st = step_by_id(preset, sid) or {}
     return dict(st.get("params") or {})
+
+
+def norm_settings(preset: dict) -> dict:
+    """Настройки шага «нормализация» пресета. В пресете без этого шага (сохранён раньше) он включён с умолчаниями."""
+    st = step_by_id(preset, "normalize")
+    if st is None:
+        return normalize.settings(None)
+    return normalize.settings({**(st.get("params") or {}), "on": bool(st.get("on"))})
+
+
+def sheet_box(g, norm: dict, ratio: float | None = None):
+    """Общий обрезной формат страницы для геометрии листа g: поле = наибольшее из четырёх требуемых, центр = центр листа."""
+    return normalize.trim_box(g.sheet_w, g.sheet_h, g.gg, max(g.ml, g.mr, g.mt, g.mb), ratio=ratio,
+                              spine_white_max=g.mm(norm["spine_white_max_mm"]), dpi=g.dpi)
 
 
 def canonical(obj: Any) -> str:
@@ -264,19 +284,38 @@ def apply_finish(im: Image.Image, tone: str = "soft", sharp: str = "soft") -> Im
 
 
 def resolve_upscale_cfg(params: dict, live_config: dict | None = None) -> dict:
+    """Собрать настройки шага апскейла. backend пустой — взять из панели (config.upscale).
+
+    Облако не подменяет локальные exe/модели, пока способ не cloud. Модель шага
+    мапится на имя сервиса (animevideov3-x4 → realesr-animevideov3). Поле cloud_model
+    шага задаёт модель явно, если локального имени в облаке нет.
+    """
     c = dict(UPSCALE_DEFAULTS)
+    live_u = (live_config or {}).get("upscale") or {}
     if live_config:
-        u = live_config.get("upscale") or {}
         for k in ("exe", "models"):
-            if u.get(k):
-                c[k] = u[k]
-        if params.get("exe") is None and u.get("exe"):
-            c["exe"] = u["exe"]
-        if params.get("models") is None and u.get("models"):
-            c["models"] = u["models"]
+            if live_u.get(k):
+                c[k] = live_u[k]
+        if params.get("exe") is None and live_u.get("exe"):
+            c["exe"] = live_u["exe"]
+        if params.get("models") is None and live_u.get("models"):
+            c["models"] = live_u["models"]
     c.update({k: v for k, v in params.items() if v is not None})
     c["model"] = c.get("model") or UPSCALE_DEFAULTS["model"]
     c["scale"] = int(c.get("scale") or 4)
+    raw_backend = params.get("backend")
+    if raw_backend in (None, ""):
+        raw_backend = live_u.get("backend") or "local"
+    c["backend"] = "cloud" if str(raw_backend).strip().lower() in ("cloud", "modal") else "local"
+    if c["backend"] == "cloud":
+        from .cloud_upscale import canonical_model
+        explicit = params.get("cloud_model")
+        if explicit in (None, ""):
+            explicit = c.get("model")
+        model, scale = canonical_model(explicit)
+        c["cloud_model"] = model
+        c["model"] = model
+        c["scale"] = scale
     return c
 
 
@@ -451,6 +490,8 @@ def run_engine(
     cancelled: Callable[[], bool] | None = None,
     timeout: float = 900,
 ) -> dict:
+    if str(cfg.get("backend") or "local").strip().lower() in ("cloud", "modal"):
+        return _run_cloud_engine(src, dst, cfg, log=log, cancelled=cancelled)
     exe, models, model, scale = cfg["exe"], cfg["models"], cfg["model"], int(cfg["scale"])
     if not Path(exe).is_file():
         raise FileNotFoundError(f"не найден движок: {exe}")
@@ -463,6 +504,12 @@ def run_engine(
         cmd += ["-t", str(int(tile))]
     if log:
         log("engine: " + " ".join(cmd))
+    from .upscale import ENGINE_LOCK
+    with ENGINE_LOCK:
+        return _run_engine_locked(cmd, dst, cancelled, timeout, int(tile))
+
+
+def _run_engine_locked(cmd, dst: Path, cancelled, timeout: float, tile: int) -> dict:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     errf = dst.parent / (dst.name + ".engine.log")
     t0 = time.perf_counter()
@@ -489,7 +536,27 @@ def run_engine(
     if proc.returncode != 0:
         tail = " | ".join(stderr.strip().splitlines()[-4:])
         raise RuntimeError(f"движок код {proc.returncode}: {tail}")
-    return {"wall_s": wall, "tile": int(tile), "cmd": cmd, "stderr": stderr, "returncode": proc.returncode}
+    return {"wall_s": wall, "tile": int(tile), "cmd": cmd, "stderr": stderr,
+            "returncode": proc.returncode, "backend": "local"}
+
+
+def _run_cloud_engine(src: Path, dst: Path, cfg: dict, log=None, cancelled=None) -> dict:
+    """Одна страница на L4. Тайл из автоподбора ncnn не отправляем — у L4 свой."""
+    from .cloud_upscale import canonical_model, upscale_file
+    model, scale = canonical_model(cfg.get("cloud_model") or cfg.get("model"))
+    try:
+        raw = int(cfg.get("tile") or 0)
+    except (TypeError, ValueError):
+        raw = 0
+    tile = raw if raw > 0 else None
+    if cancelled and cancelled():
+        raise RuntimeError("отменено")
+    if log:
+        log(f"cloud: {model} ×{scale} {Path(src).name}" + (f" tile={tile}" if tile else ""))
+    t0 = time.perf_counter()
+    info = upscale_file(src, dst, model, tile=tile, caller=cfg.get("_cloud_fn"))
+    info["wall_s"] = time.perf_counter() - t0
+    return info
 
 
 def _save_temp_png(im: Image.Image, path: Path) -> Path:
@@ -507,12 +574,15 @@ def page_steps_fp(preset: dict, live_config: dict | None = None, split_spreads: 
     if split_spreads is None:
         split_spreads = bool(preset.get("split_spreads", True))
     up = resolve_upscale_cfg(step_params(preset, "upscale"), live_config)
+    up_fp = {k: up.get(k) for k in ("model", "scale", "min_dpi", "tile")}
+    if up.get("backend") == "cloud":  # локальный отпечаток не трогаем, пока способ — эта машина
+        up_fp["backend"] = "cloud"
     payload = {
         "v": INDEX_VER,
         "steps": {sid: [bool(step_on(preset, sid)), step_params(preset, sid)] for sid in PAGE_STEPS},
         "split": bool(split_spreads),
         "layout_dpi": int(step_params(preset, "layout").get("dpi") or 600),
-        "up": {k: up.get(k) for k in ("model", "scale", "min_dpi", "tile")},
+        "up": up_fp,
     }
     return sha1_bytes(canonical(payload).encode("utf-8"))[:16]
 
@@ -579,6 +649,7 @@ def process_source(
     page_key: str,
     live_config: dict | None = None,
     from_scratch: bool = False,
+    cache_only: bool = False,
     split_spreads: bool | None = None,
     work_dir: Path | None = None,
     log: Callable[[str], None] | None = None,
@@ -617,6 +688,20 @@ def process_source(
                 out.append(r)
             say(f"  {src.name}: из кеша обработки ({len(out)} стр.)")
             return out
+        if cache_only:
+            # Сборка не запускает descreen/4×/кривую. Нет кеша — лист из исходника.
+            say(f"  {src.name}: нет кеша обработки, шаг пропускаю")
+            return [{
+                "src": str(src),
+                "final_path": str(src),
+                "page_key": page_key,
+                "page_id": src.stem,
+                "chapter": chapter,
+                "preset": preset_name,
+                "side": None,
+                "cache": {"index": "miss", "skipped": "cache_only"},
+                "timings": {},
+            }]
     im = flatten_rgb(Image.open(src))
     im.load()
     w, h = im.size
@@ -681,6 +766,8 @@ def process_source(
         rec["tile"] = tile
         up_key_params = {k: up_cfg[k] for k in ("model", "scale", "min_dpi") }
         up_key_params["tile_auto"] = tile
+        if up_cfg.get("backend") == "cloud":
+            up_key_params["backend"] = "cloud"
         up_hash = step_hash("upscale", up_key_params, cur_hash)
 
         if not need_up:
@@ -720,7 +807,8 @@ def process_source(
                     rec["timings"]["upscale_s"] = wall
                     rec["engine"] = {k: info[k] for k in info if k != "stderr"}
                     rec["engine_stderr"] = (info.get("stderr") or "")[-2000:]
-                    say(f"  upscale {page_id} {rec['upscale_size']} tile={tile} {wall:.2f}s")
+                    where = info.get("backend") or "local"
+                    say(f"  upscale {page_id} {rec['upscale_size']} {where} tile={info.get('tile', tile)} {wall:.2f}s")
                 finally:
                     _unlink_quietly(in_png, out_png)
         cur_hash = up_hash if need_up else cur_hash
@@ -791,6 +879,14 @@ def process_source(
 # Выше чуть расточительно. Перепишу process внутренний кусок аккуратнее в smoke? 
 # Для теста кеша важно, что 4× не запускается. B за 3с ок. Оставим.
 
+def _path_token(text: str) -> str:
+    """Кусок имени файла. Подпись склейки «гл.1/001.png» не должна становиться каталогом."""
+    s = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(text))
+    s = re.sub(r"\.(png|jpe?g|webp|gif|avif|bmp)$", "", s, flags=re.I)
+    s = s.strip(" .")
+    return s or "page"
+
+
 def _slot_xy(g, slot: str) -> tuple[int, int]:
     if slot == "right":
         return g.x_right, g.y_page
@@ -806,15 +902,24 @@ def render_sheet_pages(
     slots: list[str] | None = None,
     out_dir: Path,
     stem: str,
+    box=None,
 ) -> dict:
     """Собрать один лист: ячейки Lanczos, Jarvis только на содержимое, метки порогом, PDF.
 
     finals: записи process_source (final_path). Пустой слот — правая/левая остаётся белой.
+    box: общий формат страницы сборки (normalize.Box). None при включённом шаге «нормализация» —
+    наибольший формат для этого листа (все четыре поля равны).
     """
     lp = step_params(preset, "layout")
     dpi = int(lp.get("dpi") or 600)
     stretch = float(lp.get("stretch_max") or 1.0)
     g = geometry(dpi)
+    norm = norm_settings(preset)
+    if not norm["on"]:
+        box = None
+    elif box is None:
+        box = sheet_box(g, norm)
+    norm_reports = []
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -831,9 +936,17 @@ def render_sheet_pages(
         im.load()
         if im.mode != "L":
             im = to_L(im)
-        cell = fit_to_cell(im, g, stretch_max=stretch)
+        if box is not None:  # ровно в общий формат: по высоте, наружный край на линии реза, лишнее — с белого поля у корешка
+            cell, rep = normalize.normalize_page(
+                im, box.page_w, box.page_h, "left" if slot == "right" else "right",
+                inner_pad=g.mm(norm["inner_pad_mm"]), max_squeeze=norm["max_squeeze"],
+            )
+            norm_reports.append({"page": lab, **rep})
+            x, y = box.rect(slot)[:2]
+        else:
+            cell = fit_to_cell(im, g, stretch_max=stretch)
+            x, y = _slot_xy(g, slot)
         arr = np.asarray(cell, dtype=np.uint8)
-        x, y = _slot_xy(g, slot)
         cells_gray.append((x, y, arr, lab))
 
     dither_on = step_on(preset, "dither")
@@ -846,7 +959,7 @@ def render_sheet_pages(
 
     label_rects = [(x, y, bits.shape[1], bits.shape[0], lab) for (x, y, bits, lab) in pastes_bits]
     # если одна страница — всё равно рисуем метки вокруг её ячейки (как t439: правая пустая, но рамка только у левой)
-    deco = render_deco(g, label_rects, title)
+    deco = render_deco(g, sorted(label_rects, key=lambda r: r[0]), title)  # подпись листа - над левой страницей и при RTL
     deco_1 = (np.asarray(deco) > 127).astype(np.uint8) * 255
 
     pdf_params = step_params(preset, "pdf")
@@ -861,7 +974,7 @@ def render_sheet_pages(
     sheet_png = out_dir / f"{stem}_sheet.png"
     preview.save(sheet_png, format="PNG", compress_level=3, dpi=(dpi, dpi))
     for i, (x, y, bits, lab) in enumerate(pastes_bits):
-        Image.fromarray(bits, "L").save(out_dir / f"{stem}_cell_{i}_{lab}.png", format="PNG", compress_level=3)
+        Image.fromarray(bits, "L").save(out_dir / f"{stem}_cell_{i}_{_path_token(lab)}.png", format="PNG", compress_level=3)
 
     imgs: list[dict] = []
     if filt == "jpeg":
@@ -909,7 +1022,21 @@ def render_sheet_pages(
              "black": float((bits == 0).mean()) if mode != "gray" else None}
             for (x, y, bits, lab) in pastes_bits
         ],
+        **({"norm_box": box.to_dict(), "norm_reports": norm_reports} if box is not None else {}),
     }
+
+
+def build_box(records: list[dict], preset: dict):
+    """Общий формат страницы для набора обработанных страниц (записи process_source) или None, если шаг выключен.
+
+    Типовая пропорция — медиана по книжным страницам набора; формат зависит только от неё и геометрии листа,
+    поэтому одинаков на всех листах сборки."""
+    norm = norm_settings(preset)
+    if not norm["on"]:
+        return None
+    sizes = [tuple(r["final_size"]) for r in records if len(r.get("final_size") or ()) == 2]
+    dpi = int(step_params(preset, "layout").get("dpi") or 600)
+    return sheet_box(geometry(dpi), norm, normalize.std_ratio(sizes))
 
 
 def render_selected(
@@ -923,12 +1050,13 @@ def render_selected(
 ) -> list[dict]:
     """Печать выбранных страниц: chapter_slot (ячейка как в главе) или own_sheet (каждая на своём листе)."""
     out = []
+    box = build_box(records, preset)  # один формат на все выбранные листы
     if mode == "own_sheet":
         for i, rec in enumerate(records):
             lab = (labels[i] if labels else rec.get("page_id") or f"p{i}")
             out.append(render_sheet_pages(
                 [rec], preset=preset, title=title, labels=[lab], slots=["left"],
-                out_dir=out_dir, stem=f"sel_{rec.get('page_id') or i}",
+                out_dir=out_dir, stem=f"sel_{rec.get('page_id') or i}", box=box,
             ))
         return out
     # chapter_slot: пары слева-направо, как в главе; неполная пара — правая пустая
@@ -941,7 +1069,7 @@ def render_selected(
         slots = ["left", "right"][: len(recs)]
         out.append(render_sheet_pages(
             recs, preset=preset, title=f"{title}  ·  лист {si}", labels=labs, slots=slots,
-            out_dir=out_dir, stem=f"sel_sheet{si:02d}",
+            out_dir=out_dir, stem=f"sel_sheet{si:02d}", box=box,
         ))
         si += 1
     return out
@@ -1067,11 +1195,24 @@ def api_state() -> dict:
     ov = dict(pipe.get("page_overrides") or {})
     ov.update(st.get("page_overrides") or {})
     labels = {k: (v.get("label") or k) for k, v in presets.items()}
+    active = active_preset(cfg)
+    page_steps = []
+    if active and active in presets:
+        for st in presets[active].get("steps") or []:
+            sid = st.get("id")
+            if sid not in PAGE_STEPS:
+                continue
+            page_steps.append({
+                "id": sid,
+                "label": (STEP_CATALOG.get(sid) or {}).get("label") or sid,
+                "on": bool(st.get("on")),
+            })
     return {
         "ok": True,
-        "active_preset": active_preset(cfg),
+        "active_preset": active,
         "legacy": not is_active(cfg),
         "presets": [{"id": k, "label": labels[k], "note": (presets[k] or {}).get("note")} for k in presets],
+        "page_steps": page_steps,
         "page_overrides": ov,
         "cache_root": str(cache_root()),
     }
@@ -1136,8 +1277,92 @@ def pages_status(files: list[Path], *, chapter: str, preset: str | None = None) 
             "active_preset": active_preset(cfg)}
 
 
+CLAIM_TTL = 1200  # секунд: дольше сторожа движка (15 мин), потом чужой захват можно забрать
+
+
+def claim_path(cache: PipelineCache, chapter: str, filename: str) -> Path:
+    safe = filename.replace("\\", "_").replace("/", "_").replace("..", "_")
+    return cache.root / "claims" / chapter / (safe + ".claim")
+
+
+def _claim_owner() -> dict:
+    return {"host": socket.gethostname(), "pid": os.getpid(), "at": time.time()}
+
+
+def _read_claim(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _claim_live(data: dict | None, now: float | None = None) -> bool:
+    if not data or not data.get("at"):
+        return False
+    now = time.time() if now is None else now
+    try:
+        return now - float(data["at"]) < CLAIM_TTL
+    except (TypeError, ValueError):
+        return False
+
+
+def try_claim(cache: PipelineCache, chapter: str, filename: str) -> bool:
+    """True — эта машина взяла страницу. False — её уже считает другая, захват ещё живой."""
+    path = claim_path(cache, chapter, filename)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    me = _claim_owner()
+    for _ in range(3):
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            cur = _read_claim(path)
+            same = cur and cur.get("host") == me["host"] and cur.get("pid") == me["pid"]
+            if same or not _claim_live(cur):
+                try:
+                    path.unlink()
+                except OSError:
+                    return False
+                continue
+            return False
+        try:
+            os.write(fd, json.dumps(me, ensure_ascii=False).encode("utf-8"))
+        finally:
+            os.close(fd)
+        return True
+    return False
+
+
+def release_claim(cache: PipelineCache, chapter: str, filename: str) -> None:
+    path = claim_path(cache, chapter, filename)
+    cur = _read_claim(path)
+    me = _claim_owner()
+    if cur and cur.get("host") == me["host"] and cur.get("pid") == me["pid"]:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def wait_foreign_claim(cache: PipelineCache, chapter: str, filename: str, log=None,
+                       cancelled: Callable[[], bool] | None = None) -> None:
+    """Ждать, пока чужая машина допишет страницу или её захват протухнет."""
+    path = claim_path(cache, chapter, filename)
+    told = False
+    while True:
+        if cancelled and cancelled():
+            raise RuntimeError("отменено")
+        cur = _read_claim(path)
+        if not _claim_live(cur):
+            return
+        if log and not told:
+            log(f"  {filename}: считает {cur.get('host')} — жду общий кеш")
+            told = True
+        time.sleep(2)
+
+
 def process_files(files: list[Path], *, chapter: str, preset: str | None = None,
-                  from_scratch: bool = False, log=None, live_config: dict | None = None,
+                  from_scratch: bool = False, cache_only: bool = False, log=None, live_config: dict | None = None,
                   progress=None, engine_hook=None, cancelled=None, skip_legacy: bool = False,
                   stage: str = "pipeline") -> list[dict]:
     """Обработать список исходников. Пресет страницы важнее переданного/глобального.
@@ -1153,43 +1378,120 @@ def process_files(files: list[Path], *, chapter: str, preset: str | None = None,
             progress(stage, 0, n)
         except Exception:
             pass
-    try:
-        for i, src in enumerate(files):
-            if cancelled and cancelled():
-                raise RuntimeError("отменено")
-            src = Path(src)
-            pk = page_key_of(chapter, src.name)
-            name = page_preset_for(src, chapter, preset, cache)
-            if not name:
-                if skip_legacy:  # t468: страница со «старым путём» в задании обработки просто пропускается
-                    if progress:
-                        try:
-                            progress(stage, i + 1, n)
-                        except Exception:
-                            pass
-                    continue
-                raise ValueError("пресет не выбран (режим «как сейчас» пайплайн не гоняет)")
-            recs = process_source(
+
+    def bump(done_i: int) -> None:
+        if not progress:
+            return
+        try:
+            progress(stage, done_i, n)
+        except Exception:
+            pass
+
+    def one(i: int, src: Path, say) -> list | None:
+        if cancelled and cancelled():
+            raise RuntimeError("отменено")
+        src = Path(src)
+        pk = page_key_of(chapter, src.name)
+        name = page_preset_for(src, chapter, preset, cache)
+        if not name:
+            if skip_legacy:  # t468: страница со «старым путём» в задании обработки просто пропускается
+                return None
+            raise ValueError("пресет не выбран (режим «как сейчас» пайплайн не гоняет)")
+        owned = try_claim(cache, chapter, src.name)
+        if not owned and from_scratch:
+            if say:
+                say(f"  {src.name}: уже считает другая машина, с нуля здесь не дублирую")
+            return None
+        if not owned:
+            wait_foreign_claim(cache, chapter, src.name, log=say, cancelled=cancelled)
+            owned = try_claim(cache, chapter, src.name)
+        if not owned:
+            if say:
+                say(f"  {src.name}: захват всё ещё у другой машины — пропускаю")
+            return None
+        try:
+            return process_source(
                 src, preset_name=name, cfg=cfg, cache=cache, chapter=chapter, page_key=pk,
-                live_config=cfg, from_scratch=from_scratch, work_dir=cache.root / "tmp" / chapter,
-                log=log, engine_hook=engine_hook, cancelled=cancelled,
+                live_config=cfg, from_scratch=from_scratch, cache_only=cache_only,
+                work_dir=cache.root / "tmp" / chapter,
+                log=say, engine_hook=engine_hook, cancelled=cancelled,
             )
-            out.extend(recs)
-            if progress:
-                try:
-                    progress(stage, i + 1, n)
-                except Exception:
-                    pass
-            if (i + 1) % 10 == 0:
-                src_memo_flush(cache)
+        finally:
+            if owned:
+                release_claim(cache, chapter, src.name)
+
+    parallel = engine_hook is None and _cloud_pool(cfg, preset) and len(files) > 1
+    try:
+        if not parallel:
+            for i, src in enumerate(files):
+                recs = one(i, src, log)
+                if recs:
+                    out.extend(recs)
+                bump(i + 1)
+                if (i + 1) % 10 == 0:
+                    src_memo_flush(cache)
+        else:
+            # До 4 страниц сразу: столько L4 поднимает сервис. Локальный движок этим путём не идёт.
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            from .cloud_upscale import MAX_PARALLEL
+            log_lock = threading.Lock()
+
+            def say(msg: str) -> None:
+                if not log:
+                    return
+                with log_lock:
+                    log(msg)
+
+            if log:
+                log(f"  облако: до {min(MAX_PARALLEL, len(files))} страниц параллельно")
+            slots: dict[int, list] = {}
+            first_err: Exception | None = None
+            workers = min(MAX_PARALLEL, len(files))
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(one, i, src, say) for i, src in enumerate(files)]
+                done = 0
+                for fut in as_completed(futs):
+                    try:
+                        i = futs.index(fut)
+                        recs = fut.result()
+                    except Exception as e:
+                        if first_err is None:
+                            first_err = e
+                        continue
+                    slots[i] = recs or []
+                    done += 1
+                    bump(done)
+                    if done % 10 == 0:
+                        src_memo_flush(cache)
+            if first_err is not None:
+                raise first_err
+            for i in range(len(files)):
+                out.extend(slots.get(i) or [])
     finally:
         src_memo_flush(cache)
     return out
 
 
+def _cloud_pool(cfg: dict, preset: str | None) -> bool:
+    """Параллелить конвейер имеет смысл, только если апскейл этого пресета идёт в облако."""
+    name = preset or active_preset(cfg)
+    if not name:
+        return str((cfg.get("upscale") or {}).get("backend") or "").strip().lower() in ("cloud", "modal")
+    try:
+        pr = get_preset(cfg, name)
+    except KeyError:
+        return False
+    if not step_on(pr, "upscale"):
+        return False
+    try:
+        return resolve_upscale_cfg(step_params(pr, "upscale"), cfg).get("backend") == "cloud"
+    except ValueError:
+        return False
+
+
 
 def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=None,
-                      name=None, labels=None, extra_manifest=None):
+                      name=None, labels=None, extra_manifest=None, reuse_from=None):
     """Если пайплайн активен: обработать страницы. Для max_a4 + ordinary — собрать 600 dpi + Jarvis/серый PDF.
     Иначе вернуть {"delegate": True, "pages", "labels"} — старый render уже по готовым файлам (без второго descreen).
     """
@@ -1209,9 +1511,19 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
         if log:
             log(msg)
 
-    # from_scratch остаётся False: descreen / апскейл / кривая берутся из кеша страниц.
-    # Пересчитываются только листы (раскладка, дизеринг, PDF) — их кеш сбрасывает пересборка.
-    recs = process_files(src_pages, chapter=name, log=_log, progress=progress)
+    # Сборка не считает страницы. Готовое берётся из кеша; нет кеша — исходник.
+    # Descreen / 4× / кривая запускаются только кнопкой «Обработать».
+    recs = process_files(src_pages, chapter=name, log=_log, progress=progress, cache_only=True)
+    rtl = bool(getattr(opts, "rtl", False))
+    if rtl:  # разворот режется на левую и правую половину; при чтении справа налево первой идёт правая
+        k = 0
+        while k + 1 < len(recs):
+            a, b = recs[k], recs[k + 1]
+            if a.get("side") == "L" and b.get("side") == "R" and a.get("src") == b.get("src"):
+                recs[k], recs[k + 1] = b, a
+                k += 2
+            else:
+                k += 1
     new_pages = []
     new_labels = dict(labels)
     for rec in recs:
@@ -1254,8 +1566,26 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
     while i < len(recs):
         groups.append(recs[i:i + 2])
         i += 2
+    from .layout import layout_reuse_plan, copy_reused_sheet, _load_layout_manifest, _norm_raw
+    preset0 = get_preset(cfg if (cfg.get("pipeline") or {}).get("presets") else {"pipeline": {"presets": builtin_presets()}}, ch_preset)
+    box0 = build_box(recs, preset0)
+    pipe_fp = {"preset": ch_preset, "fingerprint": fingerprint(), "box": box0.to_dict() if box0 else None}
+    seq_map = {Path(p): n for n, p in enumerate(new_pages, 1)}
+    src_fps = []
+    for grp in groups:
+        rows = []
+        for r in grp:
+            p = Path(r["final_path"])
+            st = p.stat()
+            rows.append([str(p.resolve()), int(st.st_size), int(st.st_mtime_ns), seq_map.get(p),
+                         new_labels.get(p) or r.get("page_id")])
+        src_fps.append({"label": None, "pages": rows, "preset": (grp[0].get("preset") or ch_preset) if grp else ch_preset})
+    prev_man, prev_dir = _load_layout_manifest(reuse_from)
+    plan = layout_reuse_plan(prev_man, prev_dir, src_fps, opts, kind="pipeline", pipeline_fp=pipe_fp)
     sheets_meta, pdf_pages = [], []
     preview_paths = []
+    norm_boxes, norm_reports, norm_rects, norm_set = {}, [], {}, None  # формат по dpi листа: один на всю сборку
+    reused_n = 0
     for si, grp in enumerate(groups, 1):
         if progress:
             progress("layout", si - 1, len(groups))
@@ -1268,11 +1598,33 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
             _log(f"  лист {si}: смешанные пресеты {presets} — дизер листа по «{preset_name}»")
         preset = get_preset(cfg if (cfg.get("pipeline") or {}).get("presets") else {"pipeline": {"presets": builtin_presets()}}, preset_name)
         labs = [new_labels.get(Path(r["final_path"]), r["page_id"]) for r in grp]
-        slots = ["left"] if len(grp) == 1 else ["left", "right"]
+        slots = (["right", "left"] if rtl else ["left", "right"])[:len(grp)]  # RTL: первая страница справа
         title = f"{name}  ·  {preset.get('label') or preset_name}  ·  лист {si}/{len(groups)}"
+        sheet_dpi = int(step_params(preset, "layout").get("dpi") or 600)
+        if sheet_dpi not in norm_boxes:  # пропорция считается по всем страницам сборки, не по листу
+            norm_boxes[sheet_dpi] = build_box(recs, preset)
+        if plan[si - 1] is not None and prev_dir is not None:
+            try:
+                reused = copy_reused_sheet(prev_dir, out, plan[si - 1])
+                reused.close()
+            except OSError as e:
+                _log(f"  лист {si}: прежний файл не прочитался ({e}), рисую заново")
+            else:
+                meta = dict(plan[si - 1])
+                meta["index"] = si
+                meta["src_fp"] = src_fps[si - 1]
+                sheets_meta.append(meta)
+                if meta.get("norm_raw"):
+                    norm_reports += meta["norm_raw"]
+                    norm_rects.setdefault(sheet_dpi, []).append((si, meta.get("page_rects_px") or []))
+                    norm_set = norm_set or norm_settings(preset)
+                preview_paths.append(out / meta["preview"])
+                reused_n += 1
+                _log(f"  лист {si}/{len(groups)}: из прежней раскладки")
+                continue
         info = render_sheet_pages(
             grp, preset=preset, title=title, labels=labs, slots=slots,
-            out_dir=out / "sheets", stem=f"{name}_sheet{si:02d}",
+            out_dir=out / "sheets", stem=f"{name}_sheet{si:02d}", box=norm_boxes[sheet_dpi],
         )
         # copy preview into previews/
         import shutil
@@ -1287,14 +1639,21 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
         rel_prev = str(prev.relative_to(out)).replace("\\", "/")
         page_names = labs
         sheets_meta.append({
-            "index": si, "pages": page_names, "left_to_right": page_names,
+            "index": si, "pages": page_names, "left_to_right": page_names[::-1] if rtl and len(page_names) == 2 else page_names,
             "png": rel_png, "preview": rel_prev,
             "page_rects_px": [
                 [c["x"], c["y"], c["x"] + c["w"], c["y"] + c["h"]] for c in info["cells"]
             ],
             "page_dpi": [600] * len(grp), "src_sizes": [r.get("final_size") or r.get("upscale_size") for r in grp],
             "spreads": [], "problems": [], "pipeline": preset_name,
+            "src_fp": src_fps[si - 1],
         })
+        if info.get("norm_box"):
+            sheets_meta[-1]["normalize"] = [{"page": r["page"], **normalize.report_mm(r, sheet_dpi)} for r in info["norm_reports"]]
+            sheets_meta[-1]["norm_raw"] = _norm_raw(info["norm_reports"])
+            norm_reports += info["norm_reports"]
+            norm_rects.setdefault(sheet_dpi, []).append((si, sheets_meta[-1]["page_rects_px"]))
+            norm_set = norm_set or norm_settings(preset)
         preview_paths.append(prev)
         # collect pdf page from just-written single-page pdf? easier to merge write at end via stored images is hard.
         # We'll concatenate later by re-reading? For now stash pdf path
@@ -1331,22 +1690,40 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
     contact = contact_sheet(preview_paths, out / f"{name}_contact.jpg",
                             f"{name} · {len(new_pages)} стр. · {len(groups)} лист. A4 · pipeline {ch_preset}")
     from . import upscale
+    warnings, problems, norm_man = [], [], None
+    if norm_reports:  # итог нормализации + проверка «все листы одинаковы» по готовым прямоугольникам страниц
+        for d_, rects in norm_rects.items():
+            b_ = norm_boxes[d_]
+            problems += [f"нормализация: {e}" for e in normalize.check_uniform(rects, b_.sheet_w, b_.sheet_h)]
+        main_dpi = max(norm_rects, key=lambda d_: len(norm_rects[d_]))
+        summ = normalize.summarize(norm_reports, main_dpi)
+        txt = normalize.summary_text(summ)
+        if txt:
+            warnings.append(txt)
+        sizes = [tuple(r["final_size"]) for r in recs if len(r.get("final_size") or ()) == 2]
+        norm_man = {**norm_boxes[main_dpi].to_dict(), "ratio": normalize.std_ratio(sizes), "settings": norm_set,
+                    "sheets": sum(len(v) for v in norm_rects.values()), "uniform": not problems, **summ}
+        _log(f"  формат страницы {norm_man['page_mm'][0]}×{norm_man['page_mm'][1]} мм на всех листах, поля "
+             f"{norm_man['margins_mm']['left']} / {norm_man['margins_mm']['top']} мм (бок / верх-низ)")
     manifest = {"chapter": name, "source": str(chapter_dir), **(extra_manifest or {}),
                 "pages": len(new_pages), "sheets": len(groups),
                 "expected_sheets": len(groups), "cover": None,
                 "sheet_px": [g.sheet_w, g.sheet_h], "dpi": 600,
-                "pdf": pdf.name, "contact": contact.name, "warnings": [],
+                "pdf": pdf.name, "contact": contact.name, "warnings": warnings,
                 "options": asdict(opts) if hasattr(opts, "__dataclass_fields__") else {},
                 "reading": getattr(opts, "reading_info", None),
-                "problems": [],
+                "problems": problems,
+                **({"normalize": norm_man} if norm_man else {}),
                 "built_at": _time.strftime("%Y-%m-%d %H:%M:%S"),
                 "seconds": round(_time.time() - t0, 1),
-                "sheet_list": sheets_meta, "code_ver": CODE_VER, "cfg_fp": cfg_fp(),
+                "sheet_list": sheets_meta, "reused_sheets": reused_n, "code_ver": CODE_VER, "cfg_fp": cfg_fp(),
                 "upscale": upscale.pages_fp(new_pages),
-                "pipeline": {"preset": ch_preset, "fingerprint": fingerprint()}}
+                "pipeline": pipe_fp}
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     if progress:
         progress("layout", len(groups), len(groups))
+    if reused_n and log:
+        log(f"  из прежней раскладки {reused_n} лист., заново {len(groups) - reused_n}")
     if log:
         log(f"  PDF: {pdf}  ({len(groups)} листов, pipeline {ch_preset})")
     return manifest
@@ -1358,6 +1735,7 @@ PRESET_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,47}$")
 # Рекомендуемые группы порядка: page-шаги, затем раскладка, дизер, pdf.
 STEP_GROUPS = {
     "descreen": 0, "upscale": 0, "curve_b": 0, "finish": 0,
+    "normalize": 1,
     "layout": 1,
     "dither": 2,
     "pdf": 3,
@@ -1387,7 +1765,7 @@ STEP_CATALOG: dict[str, dict] = {
     },
     "upscale": {
         "label": "Апскейл",
-        "hint": "Тот же движок, что в панели. tile=0 — авто. Если фактический dpi на листе ≥ min_dpi, шаг пропускается.",
+        "hint": "Локальная видеокарта или облако (Modal L4) — переключатель в настройках апскейла и ниже. tile=0 локально — авто, в облаке — тайл сервера. Если фактический dpi на листе ≥ min_dpi, шаг пропускается.",
         "params": [
             {"key": "model", "type": "enum", "label": "Модель", "hint": "Для калибровки Samsung — realesr-animevideov3-x4 (масштаб 4).",
              "default": "realesr-animevideov3-x4",
@@ -1402,8 +1780,26 @@ STEP_CATALOG: dict[str, dict] = {
             {"key": "tile", "type": "int", "label": "Тайл, px", "hint": "0 = авто (как в панели). Увеличьте, если мало VRAM.", "default": 0, "min": 0, "max": 1024},
             {"key": "min_dpi", "type": "int", "label": "Не увеличивать, если dpi ≥", "hint": "Если страница уже достаточно плотная на листе — шаг-no-op.", "default": 400, "min": 0, "max": 1200},
             {"key": "chunk", "type": "int", "label": "Пачка (chunk)", "hint": "Сколько страниц подряд без перезапуска модели.", "default": 8, "min": 1, "max": 64},
-            {"key": "exe", "type": "str", "label": "Путь к движку", "hint": "Пусто или null — взять из настроек апскейла панели (config.upscale).", "default": ""},
-            {"key": "models", "type": "str", "label": "Папка моделей", "hint": "Пусто или null — из настроек апскейла панели.", "default": ""},
+            {"key": "exe", "type": "str", "label": "Путь к движку", "hint": "Пусто или null — взять из настроек апскейла панели (config.upscale). В облаке не используется.", "default": ""},
+            {"key": "models", "type": "str", "label": "Папка моделей", "hint": "Пусто или null — из настроек апскейла панели. В облаке не используется.", "default": ""},
+            {"key": "backend", "type": "enum", "label": "Где считать",
+             "hint": "«Как в панели» берёт переключатель локально/облако из настроек апскейла. Облако — NVIDIA L4 в Modal, локальный exe не запускается.",
+             "default": "",
+             "options": [
+                 {"value": "", "label": "как в панели"},
+                 {"value": "local", "label": "локальная видеокарта"},
+                 {"value": "cloud", "label": "облако (Modal L4)"},
+             ]},
+            {"key": "cloud_model", "type": "enum", "label": "Облачная модель",
+             "hint": "Только для облака. «Из модели шага» — если имя совпадает с сервисом (animevideov3 ×4 → realesr-animevideov3). Иначе выберите модель явно.",
+             "default": "",
+             "options": [
+                 {"value": "", "label": "из модели шага"},
+                 {"value": "MangaJaNai-2x", "label": "MangaJaNai ×2"},
+                 {"value": "2x-MangaScaleV3", "label": "MangaScaleV3 ×2"},
+                 {"value": "realesr-animevideov3", "label": "animevideov3 ×4"},
+                 {"value": "4x_eula_digimanga_bw_v1", "label": "eula digimanga ×4"},
+             ]},
         ],
     },
     "curve_b": {
@@ -1423,6 +1819,17 @@ STEP_CATALOG: dict[str, dict] = {
              "options": [{"value": "soft", "label": "мягко"}, {"value": "mid", "label": "средне"}, {"value": "strong", "label": "сильно"}]},
             {"key": "sharp", "type": "enum", "label": "Резкость", "default": "soft",
              "options": [{"value": "off", "label": "выкл."}, {"value": "soft", "label": "мягко"}, {"value": "mid", "label": "средне"}, {"value": "strong", "label": "сильно"}]},
+        ],
+    },
+    "normalize": {
+        "label": "Нормализация размера страниц",
+        "hint": "Один обрезной формат на все листы сборки: линия реза ровно по центру листа, поля слева = справа и сверху = снизу, "
+                "все страницы одной высоты и ширины. Страница шире формата — лишнее снимается с белого поля у корешка; "
+                "уже формата — белое остаётся у корешка. Выключено — прежнее вписывание в ячейку по центру.",
+        "params": [
+            {"key": "inner_pad_mm", "type": "float", "label": "Оставлять белого у корешка, мм", "hint": "Когда поле у корешка подрезается, столько белого остаётся до рисунка.", "default": 0.3, "min": 0, "max": 5, "step": 0.1},
+            {"key": "max_squeeze", "type": "float", "label": "Макс. сжатие по ширине", "hint": "Если белого у корешка не хватило. 1.02 — до 2%, 1.0 — не сжимать (страница сразу уменьшается целиком).", "default": 1.02, "min": 1.0, "max": 1.2, "step": 0.01},
+            {"key": "spine_white_max_mm", "type": "float", "label": "Допустимая белая полоса у корешка, мм", "hint": "Страницы уже формата не больше чем на столько — формат максимальный и все четыре поля равны. Уже — формат сужается до ширины страницы, боковые поля шире верхних.", "default": 3.0, "min": 0, "max": 30, "step": 0.5},
         ],
     },
     "layout": {

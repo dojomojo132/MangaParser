@@ -1521,7 +1521,9 @@ def align_outer_checks(tmp: Path, api, server, a):
     rs, mo = margins(sh, inf)
     ok(mo[0] > L.mm(4.5), f"align_outer=False: прежнее поведение, рамка {mo[0] / L.mm(1):.1f} мм остаётся")
     sh, inf = L.render_sheet("c", [C, A], 1, 2, off)
-    ok(any(n == "C.png" for n, _ in inf["align_warn"]), "align_outer=False: контент шире стандартной линии реза - предупреждение")
+    recn = [x for x in inf["norm_reports"] if x["page"] == "C.png"][0]  # нормализация: шире формата и на вылет - уменьшена целиком
+    ok(recn["mode"] == "reduce" and 0.9 < recn["scale"] < 1.0 and not inf["align_warn"],
+       f"align_outer=False: страница шире формата уменьшена целиком (масштаб {recn['scale']}), за линию реза ничего не выходит")
     # широкая страница на вылет при включённом выравнивании: вписана в стандартную ячейку, ничего не срезано
     sh, inf = L.render_sheet("c", [C, A], 1, 2, base)
     rs, mo = margins(sh, inf)
@@ -1578,7 +1580,8 @@ def align_outer_checks(tmp: Path, api, server, a):
     ok(any("выравнивание по внешнему краю" in w for w in man["warnings"]), "manifest: итог выравнивания в предупреждениях")
     man2 = L.build_chapter(d, out, L.Options(imposition="saddle", size="max_a4", signature_sheets=1, align_outer=False), log=lambda *a_, **k_: None,
                            pages=[A, B, C, D], name="al2")
-    ok(man2["options"]["align_outer"] is False and any("стандартную линию реза" in w for w in man2["warnings"]), "сборка: align_outer=False - предупреждение о контенте за линией реза")
+    ok(man2["options"]["align_outer"] is False and any("нормализация страниц" in w and "уменьшено целиком" in w for w in man2["warnings"])
+       and man2["normalize"]["uniform"], "сборка: align_outer=False - страница шире формата уменьшена, итог нормализации в предупреждениях")
     # API: /api/align (хранится в .print_settings.json), валидация, ключ раскладки
     st, g0 = api.req("/api/align", {"chapter": a})
     ok(st == 200 and g0.get("override") is None and g0.get("effective") is True and g0.get("shift") == {}, f"/api/align: по умолчанию вкл, поправок нет ({g0.get('effective')})")
@@ -2595,13 +2598,15 @@ def t372_flank_dark(root_mod=None):
     src = sorted(p for p in REAL_IN.iterdir() if p.is_dir() and len(L.list_pages(p)) >= 4)[0]
     with tempfile.TemporaryDirectory() as td:
         o = L.Options(imposition="saddle", marks="through", size="max_a4")
-        L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=L.list_pages(src)[:4], name="t372")
+        man = L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=L.list_pages(src)[:4], name="t372")
         f = sorted((Path(td) / "t372" / "sheets").glob("*"))[0]
         im = Image.open(f).convert("L"); W, H = im.size; px = im.load(); cx = W // 2
+        # только полоса между страницами: сама страница (на вылет доходит до своей кромки у сгиба) - не пунктир
+        rects = man["sheet_list"][0]["page_rects_px"]
         n = 0
         for y in range(L.mm(20), H - L.mm(20), 3):
             for x in range(cx - L.mm(3), cx + L.mm(3)):
-                if abs(x - cx) > L.mm(1.2) and px[x, y] < 120:
+                if abs(x - cx) > L.mm(1.2) and px[x, y] < 120 and not any(r[0] <= x < r[2] and r[1] <= y < r[3] for r in rects):
                     n += 1
         return n
 
@@ -2646,9 +2651,11 @@ def t371_checks():
             f = sorted((Path(td) / "t371" / "sheets").glob("*"))[0]
             im = Image.open(f).convert("L"); W, H = im.size; px = im.load()
             cx = W // 2; band = range(cx - L.mm(6), cx + L.mm(6))
-            # короткие метки над верхней кромкой страниц: тёмные пиксели в полосе у центра, в верхних 8 мм поля
+            # короткие метки над верхней кромкой страниц: тёмные пиксели в полосе у центра, на поле выше страниц
+            # (сама страница на вылет доходит до своей кромки у сгиба - это не метка)
+            top = min(r[1] for r in man["sheet_list"][0]["page_rects_px"])
             dark = 0
-            for y in range(L.mm(1), L.mm(10)):
+            for y in range(L.mm(1), min(L.mm(10), top)):
                 for x in band:
                     if x != cx and abs(x - cx) > L.mm(0.8) and px[x, y] < 40:
                         dark += 1

@@ -1,6 +1,6 @@
 """Локальный интерфейс предпросмотра и печати: python -m print_layout.server [--port 43125] [--print-dry-run]
 
-Только 127.0.0.1. Ссылка -> «Скачать и собрать» (прогресс по этапам), список глав, сетка листов A4,
+Только 127.0.0.1. Ссылка -> «Скачать» (только картинки), обработка и раскладка — отдельно, список глав, сетка листов A4,
 лайтбокс, настройки с пересборкой, сводка и предупреждения, печать выбранных листов после подтверждения
 в модальном окне. Печать только по нажатию.
 """
@@ -143,6 +143,8 @@ def title_info_payload(raw: str) -> dict:
 
 
 BUSY_KINDS = ("run", "update", "build", "merge", "print", "rebuild", "upscale", "pipeline", "layout", "process")  # t468: + обработка
+RESTART_ARGS: list[str] = []
+RESTART_PORT = 43125
 
 
 def busy_payload() -> dict:
@@ -160,6 +162,50 @@ def busy_payload() -> dict:
     return out
 
 
+def schedule_restart() -> dict:
+    """Поднять тот же сервер заново: код из этой папки, те же аргументы запуска. Ответ уходит до остановки процесса."""
+    import os
+    import subprocess
+    root = Path(__file__).resolve().parent.parent
+    log_dir = Path(CFG["state"]) / "runlogs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out_log = log_dir / f"server_{stamp}.log"
+    err_log = log_dir / f"server_{stamp}.err.log"
+    script = log_dir / f"restart_{stamp}.ps1"
+
+    def q(s) -> str:
+        return "'" + str(s).replace("'", "''") + "'"
+
+    arg_ps = ",".join(q(a) for a in ["-m", "print_layout.server", *RESTART_ARGS])
+    script.write_text(
+        "\n".join([
+            "$ErrorActionPreference = 'Continue'",
+            "Start-Sleep -Seconds 1",
+            f"Stop-Process -Id {os.getpid()} -Force -ErrorAction SilentlyContinue",
+            "$deadline = (Get-Date).AddSeconds(25)",
+            "while ((Get-Date) -lt $deadline) {",
+            f"  $still = Get-NetTCPConnection -LocalPort {RESTART_PORT} -State Listen -ErrorAction SilentlyContinue",
+            "  if (-not $still) { break }",
+            "  Start-Sleep -Milliseconds 300",
+            "}",
+            f"Start-Process -FilePath {q(sys.executable)} -ArgumentList @({arg_ps}) -WorkingDirectory {q(root)} -WindowStyle Hidden -RedirectStandardOutput {q(out_log)} -RedirectStandardError {q(err_log)}",
+            "",
+        ]),
+        encoding="utf-8",
+    )
+    subprocess.Popen(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        cwd=str(root),
+        creationflags=0x00000008 | 0x00000200 | 0x08000000,
+        close_fds=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return {"ok": True, "message": "Панель перезапускается. Страница обновится сама.", "log": str(out_log)}
+
+
 def progress_payload() -> dict:
     """Панель хода: задания очереди и фоновые работы (сборка, раскладка, …) со своим прогрессом."""
     q = queue()
@@ -170,9 +216,9 @@ def progress_payload() -> dict:
             qjobs.add(t.get("job"))
             qt.append({k: v.get(k) for k in ("id", "kind", "title", "state", "state_label", "progress", "position",
                                              "not_before", "stopping")})
-    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "threads", "title", "lane")} |
+    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "threads", "title", "lane", "resources")} |
             {"running_s": round(time.time() - j.get("started", time.time())),
-             "position": (PROC_WAIT.index(j["id"]) + 1) if j.get("id") in PROC_WAIT and j.get("stage") == "queued" else None}
+             "position": proc_position(j)}
             for j in list(JOBS.values()) if j.get("state") == "running" and j.get("id") not in qjobs]
     return {"ok": True, "tasks": qt, "jobs": jobs}
 
@@ -458,12 +504,15 @@ def delete_pages(name: str, pages: list) -> dict:
     ex = set(excluded_indexes(item))
     if not [i for i in range(1, len(allp) + 1) if i not in idx and i not in ex]:
         raise ValueError("нельзя удалить все страницы (в сборке должна остаться хотя бы одна)")
-    targets = []
+    extra_ps, targets = [], []
     for n in idx:
         p = allp[n - 1]
+        if _is_extra_page(item, p):
+            extra_ps.append(p)
+            continue
         od = upscale.orig_dir(p.parent)
         if od.parent.resolve() != CFG["input"].resolve() or not (od / p.name).is_file():
-            raise ValueError(f"стр. {n}: это не страница главы (обложка или вставка склейки) — удалить нельзя")
+            raise ValueError(f"стр. {n}: это не страница главы (обложка главы) — удалить нельзя")
         targets.append((od, p.name))
     chs = sorted({od.name for od, _ in targets})
     items = _del_items_of(name, chs)
@@ -471,6 +520,8 @@ def delete_pages(name: str, pages: list) -> dict:
     if why:
         raise ValueError("сейчас нельзя удалять страницы: " + why)
     before = _snap_pages(items)
+    if extra_ps:
+        _delete_extras(item, extra_ps)
     import datetime as _dt
     moved = 0
     by_dir: dict = {}
@@ -504,8 +555,8 @@ def delete_pages(name: str, pages: list) -> dict:
             set_excluded(od, excluded_names(od) - set(names))
     _remap_cover_pages(before)
     item = find_item(name)
-    return {"deleted": moved, "excluded": excluded_indexes(item), "pages": len(item_all_pages(item)),
-            "trash": sum(len(deleted_items(CFG["input"] / c)) for c in (item["chapters"] if isinstance(item, dict) else [item.name]))}
+    return {"deleted": moved + len(extra_ps), "excluded": excluded_indexes(item), "pages": len(item_all_pages(item)),
+            "trash": _trash_count(item)}
 
 
 _SIZE_CACHE: dict = {}
@@ -622,12 +673,20 @@ def split_pages(name: str, pages: list, order: str | None = None, trim: bool = T
     if ordr not in ("ltr", "rtl"):
         ordr = dflt["order"]
 
-    targets = []
+    extra_paths, targets = [], []
     for n in idx:
         p = allp[n - 1]
+        if _is_extra_page(item, p):
+            sz = page_size(p)
+            if not sz or sz[0] < 2:
+                raise ValueError(f"стр. {n}: не удалось прочитать картинку или она слишком узкая")
+            if not force and sz[0] <= sz[1]:
+                raise ValueError(f"стр. {n}: не разворот ({sz[0]}×{sz[1]}, не шире, чем выше) — разделить портретную страницу можно только с подтверждением (force)")
+            extra_paths.append(p)
+            continue
         od = upscale.orig_dir(p.parent)
         if od.parent.resolve() != CFG["input"].resolve() or not (od / p.name).is_file():
-            raise ValueError(f"стр. {n}: это не страница главы (обложка или вставка склейки) — разделить нельзя")
+            raise ValueError(f"стр. {n}: это не страница главы (обложка главы) — разделить нельзя")
         sz = page_size(od / p.name)
         if not sz or sz[0] < 2:
             raise ValueError(f"стр. {n}: не удалось прочитать картинку или она слишком узкая")
@@ -653,6 +712,8 @@ def split_pages(name: str, pages: list, order: str | None = None, trim: bool = T
         except Exception:  # noqa: BLE001
             pass
     created_total: list[str] = []
+    if extra_paths:
+        created_total.extend(_split_extras(item, extra_paths, ordr, trim, force))
     trimmed: list = []
     alias: dict = {}
     second: dict = {}
@@ -751,7 +812,7 @@ def split_pages(name: str, pages: list, order: str | None = None, trim: bool = T
     item = find_item(name)
     return {"split": len(idx), "created": created_total, "order": ordr, "order_label": dflt.get("label"), "trimmed": trimmed,
             "excluded": excluded_indexes(item), "pages": len(item_all_pages(item)),
-            "trash": sum(len(deleted_items(CFG["input"] / c)) for c in (item["chapters"] if isinstance(item, dict) else [item.name]))}
+            "trash": _trash_count(item)}
 
 
 def deleted_view(name: str) -> dict:
@@ -762,6 +823,14 @@ def deleted_view(name: str) -> dict:
             s = x.get("stored") or x["name"]
             out.append({"chapter": ch, "name": x["name"], "stored": s, "at": x.get("at"), "was_excluded": bool(x.get("was_excluded")),
                         "variants": x.get("variants") or [], "thumb": f"/dthumb/{quote(ch)}/{quote(s)}.jpg",
+                        "split_parts": x.get("split_parts") or []})
+    if isinstance(item, dict):
+        ch = _extra_ch(item["id"])
+        root = library.bundle_extra_dir(CFG["out"], item["id"])
+        for x in deleted_items(root):
+            s = x.get("stored") or x["name"]
+            out.append({"chapter": ch, "name": x["name"], "stored": s, "at": x.get("at"), "was_excluded": bool(x.get("was_excluded")),
+                        "variants": [], "thumb": f"/dthumb/{quote(ch)}/{quote(s)}.jpg",
                         "split_parts": x.get("split_parts") or []})
     return {"items": out}
 
@@ -825,10 +894,12 @@ def restore_pages(name: str, items: list | None = None) -> dict:
                 set_excluded(od, excluded_names(od) | {r["name"]})
             back += 1
         _deleted_save(od, keep)
+    if isinstance(item, dict):
+        back += _restore_extras(item, want)
     _remap_cover_pages(before, alias=alias)
     item = find_item(name)
     return {"restored": back, "excluded": excluded_indexes(item), "pages": len(item_all_pages(item)),
-            "trash": sum(len(deleted_items(CFG["input"] / c)) for c in chs)}
+            "trash": _trash_count(item)}
 
 
 # ---------- t353: массовое деление разворотов («Кандидаты на деление») ----------
@@ -1041,6 +1112,38 @@ def auto_split_chapter(ch: str, log=None, order: str | None = None) -> dict:
     return r
 
 
+def _span_key(num: str):
+    try:
+        return (0, float(str(num).replace(",", ".")))
+    except ValueError:
+        return (1, str(num))
+
+
+def bundle_span(lib: dict | None, rec: dict) -> dict:
+    """Название тайтла, номер тома и диапазон глав «1-9» — без имён папок."""
+    lib = lib or {}
+    chs = [lib.get("chapters", {}).get(n) or {} for n in rec.get("chapters") or []]
+    nums = [str(c["number"]) for c in chs if c.get("number") not in (None, "")]
+    nums.sort(key=_span_key)
+    if not nums:
+        rng = ""
+    elif len(set(nums)) == 1:
+        rng = nums[0]
+    else:
+        rng = f"{nums[0]}-{nums[-1]}"
+    proj = lib.get("projects", {}).get(rec.get("project")) or {}
+    vol_ids = {c.get("volume") for c in chs if c.get("volume")}
+    vol = ""
+    if len(vol_ids) == 1:
+        vid = next(iter(vol_ids))
+        v = next((x for x in (proj.get("volumes") or []) if x.get("id") == vid), None)
+        if v:
+            vol = str(v.get("number") or "").strip() or str(v.get("title") or "").strip()
+    if not vol and rec.get("volume_bundle"):
+        vol = str(rec["volume_bundle"])
+    return {"project_title": proj.get("title") or "", "volume": vol, "chapter_range": rng}
+
+
 def bundle_empty_chapters(rec: dict, lib: dict | None) -> list:
     """t348: главы склейки, в которых нет страниц для сборки (все удалены/исключены, папки нет, не докачана) -
     при сборке такая глава пропускается с предупреждением; здесь - чтобы показать причину в панели заранее."""
@@ -1085,8 +1188,10 @@ def chapter_info(d, full: bool = False, lib: dict | None = None, rel: str | None
             "source": {"site": site, "url": (src or {}).get("url"), "title": (src or {}).get("title") or ""},
             "thumb": "/thumb/" + quote(thumb_dir.name) + ".jpg", "prints": prints}
     if is_bundle:
-        info["bundle"] = {"chapters": rec["chapters"], "project": rec["project"], "project_title": proj.get("title"),
-                          "title": rec.get("title"), "warnings": rec.get("warnings", []),
+        span = bundle_span(lib, rec)
+        info["bundle"] = {"chapters": rec["chapters"], "project": rec["project"], "project_title": span["project_title"] or proj.get("title"),
+                          "title": rec.get("title"), "volume": span["volume"], "chapter_range": span["chapter_range"],
+                          "warnings": rec.get("warnings", []),
                           "num": rec.get("num"), "code": rec.get("code"), "extra_pages": rec.get("extra_pages") or [],
                           "chapter_covers": bool(rec.get("chapter_covers")), "empty": bundle_empty_chapters(rec, lib)}
     if full:
@@ -1113,7 +1218,11 @@ def chapter_info(d, full: bool = False, lib: dict | None = None, rel: str | None
         except Exception:  # noqa: BLE001
             info["page_wide"] = []
         try:
-            info["deleted"] = sum(len(deleted_items(CFG["input"] / c)) for c in (d["chapters"] if is_bundle else [name]))
+            info["page_kinds"] = [_page_kind(d, p) for p in item_all_pages(d)]
+        except Exception:  # noqa: BLE001
+            info["page_kinds"] = []
+        try:
+            info["deleted"] = _trash_count(d if is_bundle else d)
         except Exception:  # noqa: BLE001
             info["deleted"] = 0
     if man:
@@ -1123,7 +1232,7 @@ def chapter_info(d, full: bool = False, lib: dict | None = None, rel: str | None
             "imposition": (man.get("options") or {}).get("imposition") or man.get("imposition") or "normal", "problems": man["problems"],
             "warnings": man.get("warnings", []),
             "options": {k: man["options"].get(k) for k in ("rtl", "reading", "reading_info", "marks", "margin_mm", "gap_mm", "spreads_alone", "page_numbers", "side_marks",
-                                                           "cover", "cover_page", "cover_style", "cover_crop", "size", "book_format")},
+                                                           "cover", "cover_page", "cover_style", "cover_crop", "size", "book_format", "descreen")},
             "sheet_px": man.get("sheet_px"), "size": man.get("size"),
             "pdf": base + quote(man["pdf"]),
             "contact": base + quote(man["contact"]) if man.get("contact") else None,
@@ -1182,6 +1291,8 @@ LAYOUT_SETTINGS = [
     ("signature_sheets", "Прошивка", "Листов в тетради", "int", 4),
     ("paper_mm", "Прошивка", "Толщина листа для creep, мм (кнопка «авто» в лесенке)", "num", 0.1),
     ("creep_ladder_mm", "Прошивка", "Лесенка сдвига, мм (1 = внешний лист … N = внутренний)", "mmlist", [0.0, 0.0, 0.0, 0.0]),
+    ("fold_lines", "Метки и подписи", "Линии сгиба (пунктир по центру, только сшивание)", "bool", True),
+    ("trim_outer_only", "Метки и подписи", "Сшивание: линии среза только на лице внешнего листа", "bool", False),
     ("mark_len_mm", "Метки и подписи", "Длина угловой метки, мм", "num", 2.2),
     ("mark_offset_mm", "Метки и подписи", "Отступ метки от страницы, мм", "num", 0.8),
     ("caption_mm", "Метки и подписи", "Высота шрифта подписи, мм", "num", 1.9),
@@ -1338,6 +1449,64 @@ def _prompt_ru_en(series: str, label: str, title: str, w: int, h: int, kind: str
     return {"prompt": en, "prompt_ru": ru}
 
 
+def _extra_root(item) -> Path | None:
+    """Папка добавленных страниц склейки (не обложки глав в chcov/)."""
+    if not isinstance(item, dict):
+        return None
+    return library.bundle_extra_dir(CFG["out"], item["id"]).resolve()
+
+
+def _is_extra_page(item, p: Path) -> bool:
+    root = _extra_root(item)
+    if root is None:
+        return False
+    try:
+        return Path(p).resolve().parent == root
+    except OSError:
+        return False
+
+
+def _extra_ch(bid: str) -> str:
+    return "xextra-" + str(bid)
+
+
+def _page_kind(item, p: Path) -> str:
+    if _is_extra_page(item, p):
+        return "extra"
+    root = _extra_root(item)
+    if root is not None:
+        try:
+            par = Path(p).resolve().parent
+            if par.name == library.CHCOV and par.parent == root:
+                return "cover"
+        except OSError:
+            pass
+    return "page"
+
+
+def _bundle_added(rec: dict) -> list:
+    """Добавленные страницы склейки: номер в общем списке (с 1) и имя файла."""
+    if not isinstance(rec, dict):
+        return []
+    out = []
+    try:
+        pages = bundle_pages(rec, True)
+    except Exception:  # noqa: BLE001
+        return []
+    for i, p in enumerate(pages, 1):
+        if _is_extra_page(rec, p):
+            out.append({"page": i, "name": p.name})
+    return out
+
+
+def _trash_count(item) -> int:
+    if isinstance(item, dict):
+        n = sum(len(deleted_items(CFG["input"] / c)) for c in (item.get("chapters") or []))
+        root = library.bundle_extra_dir(CFG["out"], item["id"])
+        return n + len(deleted_items(root))
+    return len(deleted_items(Path(item) if not isinstance(item, dict) else CFG["input"]))
+
+
 def bundle_needs(name: str) -> dict:
     """t303 п.9: сколько слотов (по 4 на лист: 2 стороны x 2 страницы) не заполнено в склейке и где нужны картинки
     (обложка главы / заполнитель в конец) - с готовыми текстами-промптами. Картинки не генерируются."""
@@ -1379,16 +1548,17 @@ def bundle_needs(name: str) -> dict:
                 needs.append({"slot": "cover:" + c["name"], "kind": "cover", "title": f"Обложка: {c['label']}" + (f" — {c['title']}" if c["title"] else ""),
                               "chapter": c["name"], **_prompt_ru_en(series, c["label"], c["title"], w, h, "cover")})
     for k in range(1, cur_blanks + 1):
-        needs.append({"slot": f"filler:{k}", "kind": "filler", "title": f"Заполнитель в конец, №{k}",
+        needs.append({"slot": f"filler:{k}", "kind": "filler", "title": f"Пустое место №{k} — своя картинка",
                       **_prompt_ru_en(series, "", "", w, h, "filler", k)})
     total = tot_on if on else tot_off
     return {"ok": True, "name": name, "id": bid, "chapter_covers": on, "chapters": chs, "page_px": [w, h],
             "pages": base, "fillers": fill, "total": total, "slots_per_sheet": 4,
             "sheets": (total + cur_blanks) // 4, "blanks": cur_blanks,
             "if_on": {"total": tot_on, "blanks": blanks_on, "covers": ncov}, "if_off": {"total": tot_off, "blanks": blanks_off},
-            "needs": needs,
+            "needs": needs, "added": _bundle_added(rec),
             "note": ("Пустых слотов нет — все 4 места на каждом листе заняты." if not cur_blanks and not needs else
-                     f"Не хватает слотов: {cur_blanks}; нужны картинки: {len(needs)}. Пока их нет, места остаются пустыми.")}
+                     f"Не хватает слотов: {cur_blanks}; нужны картинки: {len(needs)}. Пока их нет, места остаются пустыми. "
+                     "Добавить больше, чем не хватает, можно кнопкой «Добавить страницу».")}
 
 
 def bundle_set_covers(name: str, on: bool) -> dict:
@@ -1576,15 +1746,17 @@ def up_api(body: dict) -> dict:
             library.set_project_flag(CFG["out"], fpid, "upscale_mode", m0)
             library.set_project_flag(CFG["out"], fpid, "upscale_tone", upscale.selection(chs[0])[1])
             library.set_project_flag(CFG["out"], fpid, "upscale_sharp", upscale.selection(chs[0])[2])
+        # enqueue: false — только записать режим. Очередь ставит кнопка «Обработать» (op=run).
+        # По умолчанию set по-прежнему запускает, чтобы старые вызовы и смоук не менялись.
+        start = op == "run" or body.get("enqueue", True) is not False
         todo = [n for n in chs if plan[n] != "off" and (op == "run" or not upscale.is_ready(n))]
-        if todo:
+        if start and todo:
             t = (lib["projects"].get(fpid) or {}).get("title") if scope == "title" and fpid else name
             up_start(todo, f"Обработка страниц: {t or name}")
             for n in todo:
                 _UP_CATCHUP.add(n)
     view = up_view(name)
-    if op == "get":
-        view = up_queue_mismatch(name, view)
+    # get больше не ставит догоняющую обработку: открытие главы не запускает очередь.
     return view
 
 
@@ -1601,7 +1773,7 @@ def bundle_upload_slot(name: str, slot: str, data_b64: str, filename: str | None
         if arg not in rec["chapters"]:
             raise ValueError("нет такой главы в склейке")
         library.save_chapter_cover(CFG["out"], rec["id"], arg, filename or "cover.png", raw)
-    elif kind == "filler":
+    elif kind in ("filler", "page"):
         from PIL import Image
         import io
         with Image.open(io.BytesIO(raw)) as im:
@@ -1616,7 +1788,174 @@ def bundle_upload_slot(name: str, slot: str, data_b64: str, filename: str | None
         pth.write_bytes(raw)
         library.set_bundle_extra_pages(CFG["out"], rec["id"], list(rec.get("extra_pages") or []) + [pth.name])
     else:
-        raise ValueError("слот: cover:<глава> | filler:<n>")
+        raise ValueError("слот: cover:<глава> | filler:<n> | page")
+    return bundle_needs(name)
+
+
+def _delete_extras(item: dict, paths: list) -> int:
+    """Добавленная страница -> bundle_extras/<id>/_deleted/ и вычёркивается из порядка."""
+    import os
+    import datetime as _dt
+    root = _extra_root(item)
+    if root is None:
+        raise ValueError("добавленные страницы есть только у склейки")
+    recs = deleted_items(root)
+    exn = excluded_names(root)
+    ddir = root / DELETED_DIR
+    ddir.mkdir(parents=True, exist_ok=True)
+    gone = []
+    for p in paths:
+        fname = Path(p).name
+        src = root / fname
+        if not src.is_file():
+            raise ValueError(f"нет файла {fname}")
+        stored = fname
+        if (ddir / stored).exists():
+            stored = f"{Path(fname).stem}~{int(time.time())}{Path(fname).suffix}"
+        os.replace(src, ddir / stored)
+        recs.append({"name": fname, "stored": stored, "at": _dt.datetime.now().isoformat(timespec="seconds"),
+                     "was_excluded": fname in exn, "variants": [], "up": {}})
+        gone.append(fname)
+    _deleted_save(root, recs)
+    set_excluded(root, exn - set(gone))
+    names = [n for n in (item.get("extra_pages") or []) if n not in set(gone)]
+    library.set_bundle_extra_pages(CFG["out"], item["id"], names)
+    return len(gone)
+
+
+def _split_extras(item: dict, paths: list, ordr: str, trim: bool, force: bool) -> list:
+    """Разрезать добавленную страницу на две и подставить половины на её место в порядке склейки."""
+    import os
+    import datetime as _dt
+    from PIL import Image
+    root = _extra_root(item)
+    if root is None:
+        raise ValueError("добавленные страницы есть только у склейки")
+    names = list(item.get("extra_pages") or [])
+    recs = deleted_items(root)
+    exn = set(excluded_names(root))
+    ddir = root / DELETED_DIR
+    ddir.mkdir(parents=True, exist_ok=True)
+    created = []
+    for p in paths:
+        fname = Path(p).name
+        orig_path = root / fname
+        with Image.open(orig_path) as im:
+            im.load()
+            w, h = im.size
+            orig_dpi = im.info.get("dpi")
+            if w < 2:
+                raise ValueError(f"«{fname}»: слишком узкая")
+            if not force and w <= h:
+                raise ValueError(f"«{fname}»: не разворот ({w}×{h})")
+            tb = white_bands(im) if trim and w > h else (0, 0)
+            if tb[0] or tb[1]:
+                im = im.crop((0, tb[0], w, h - tb[1]))
+            mid = im.size[0] // 2
+            left_img = im.crop((0, 0, mid, im.size[1]))
+            right_img = im.crop((mid, 0, im.size[0], im.size[1]))
+            left_img.load()
+            right_img.load()
+        p1_img, p2_img = (left_img, right_img) if ordr == "ltr" else (right_img, left_img)
+        stem, ext = Path(fname).stem, Path(fname).suffix or ".jpg"
+        k = 1
+        while (root / f"{stem}-{k}{ext}").exists() or (root / f"{stem}-{k+1}{ext}").exists():
+            k += 2
+        p1_name, p2_name = f"{stem}-{k}{ext}", f"{stem}-{k+1}{ext}"
+        done = []
+        try:
+            for p_img, p_name in ((p1_img, p1_name), (p2_img, p2_name)):
+                _save_part(p_img, root / p_name, ext, orig_dpi)
+                done.append(root / p_name)
+        except Exception:
+            for f in done:
+                f.unlink(missing_ok=True)
+            raise
+        stored = fname
+        if (ddir / stored).exists():
+            stored = f"{Path(fname).stem}~{int(time.time())}{Path(fname).suffix}"
+        os.replace(orig_path, ddir / stored)
+        recs.append({"name": fname, "stored": stored, "at": _dt.datetime.now().isoformat(timespec="seconds"),
+                     "was_excluded": fname in exn, "variants": [], "up": {},
+                     "split_parts": [p1_name, p2_name], "split_order": ordr})
+        if fname in names:
+            i = names.index(fname)
+            names[i:i + 1] = [p1_name, p2_name]
+        else:
+            names.extend([p1_name, p2_name])
+        if fname in exn:
+            exn.discard(fname)
+            exn.update((p1_name, p2_name))
+        created.extend([p1_name, p2_name])
+    _deleted_save(root, recs)
+    set_excluded(root, exn)
+    library.set_bundle_extra_pages(CFG["out"], item["id"], names)
+    item["extra_pages"] = names
+    return created
+
+
+def _restore_extras(item: dict, want) -> int:
+    """Вернуть удалённые добавленные страницы. want=None — все; иначе пары (xextra-<id>, имя)."""
+    import os
+    root = library.bundle_extra_dir(CFG["out"], item["id"])
+    key = _extra_ch(item["id"])
+    recs = deleted_items(root)
+    if not recs:
+        return 0
+    names = list(item.get("extra_pages") or [])
+    keep, back = [], 0
+    for r in recs:
+        if want is not None and (key, r["name"]) not in want:
+            keep.append(r)
+            continue
+        stored = r.get("stored") or r["name"]
+        if (root / r["name"]).exists():
+            raise ValueError(f"«{r['name']}»: такой файл уже есть среди добавленных")
+        parts = list(r.get("split_parts") or [])
+        if parts:
+            sp = root / DELETED_DIR / SPLIT_PARTS_DIR
+            sp.mkdir(parents=True, exist_ok=True)
+            tag = f"~{int(time.time())}"
+            for part in parts:
+                pf = root / part
+                if pf.is_file():
+                    dest = sp / part
+                    if dest.exists():
+                        dest = sp / (Path(part).stem + tag + Path(part).suffix)
+                    os.replace(pf, dest)
+            names = [n for n in names if n not in set(parts)]
+            set_excluded(root, excluded_names(root) - set(parts))
+        os.replace(root / DELETED_DIR / stored, root / r["name"])
+        if r["name"] not in names:
+            names.append(r["name"])
+        if r.get("was_excluded"):
+            set_excluded(root, excluded_names(root) | {r["name"]})
+        back += 1
+    _deleted_save(root, keep)
+    library.set_bundle_extra_pages(CFG["out"], item["id"], names)
+    return back
+
+
+def move_bundle_extra(name: str, page: int, direction: int) -> dict:
+    """Поменять добавленную страницу местами с соседней добавленной (не с страницами глав)."""
+    item = find_item(name)
+    if not isinstance(item, dict):
+        raise ValueError("менять местами добавленные страницы можно в склейке")
+    allp = item_all_pages(item)
+    n = int(page)
+    step = -1 if int(direction) < 0 else 1
+    if not (1 <= n <= len(allp)) or not _is_extra_page(item, allp[n - 1]):
+        raise ValueError("это не добавленная страница")
+    names = list(item.get("extra_pages") or [])
+    fn = allp[n - 1].name
+    if fn not in names:
+        raise ValueError("страница не в списке добавленных")
+    i = names.index(fn)
+    j = i + step
+    if j < 0 or j >= len(names):
+        raise ValueError("дальше двигать некуда")
+    names[i], names[j] = names[j], names[i]
+    library.set_bundle_extra_pages(CFG["out"], item["id"], names)
     return bundle_needs(name)
 
 
@@ -1639,11 +1978,12 @@ def find_item(name: str):
     return find_chapter(name)
 
 
-def build_item(item, opts: Options, log, progress, out_root: Path | None = None) -> dict:
+def build_item(item, opts: Options, log, progress, out_root: Path | None = None, reuse_from: Path | None = None) -> dict:
     root = out_root or CFG["out"]
     if isinstance(item, dict):
-        return library.build_bundle_rec(item, CFG["input"], root, opts, log=log, progress=progress, lib_root=CFG["out"])
-    return build_chapter(item, root, opts, log=log, progress=progress)
+        return library.build_bundle_rec(item, CFG["input"], root, opts, log=log, progress=progress, lib_root=CFG["out"],
+                                        reuse_from=reuse_from)
+    return build_chapter(item, root, opts, log=log, progress=progress, reuse_from=reuse_from)
 
 
 LAYOUT_JOBS: dict = {}  # key -> job id (идущая сборка в кеш)
@@ -1681,7 +2021,7 @@ def build_stale(m: dict | None, opts) -> dict | None:
         rs.append("code")
     if m.get("cfg_fp") and m.get("cfg_fp") != cfg_fp():
         rs.append("config")
-    if opts.imposition == "saddle":
+    if opts.imposition in ("saddle", "fuji"):
         try:
             cur = saddle_fp(apply_size(copy.deepcopy(opts)))
         except Exception:  # noqa: BLE001
@@ -1729,8 +2069,10 @@ def layout_rel(name: str, key: str) -> str:
     return f"_cache/{name}/{key}/{name}"
 
 
-# t286: ДИНАМИЧЕСКАЯ СБОРКА. Раскладка всегда собирается заново текущим кодом и настройками; сохранённые сборки из _cache
-# (старые ключи) больше не подставляются. Временные файлы текущей сборки - ОДНА рабочая папка на главу
+# t286: ДИНАМИЧЕСКАЯ СБОРКА. Старые ключи из _cache не подставляются. Если отпечаток совпал — рабочая папка отдаётся как есть.
+# Если изменились только страницы, а число листов и настройки те же — заново рисуются листы с другими страницами,
+# остальные копируются из рабочей папки. Другое число листов, код или настройки — сборка с нуля.
+# Временные файлы текущей сборки - ОДНА рабочая папка на главу
 # _cache/<имя>/WORK_KEY/<имя>/ (перезаписывается; ключ фиксированный и 16-ричный, чтобы пути и проверки layout_key
 # в остальных местах работали как раньше). Отпечаток (layout_key: параметры+страницы+настройки+код) последней сборки лежит
 # рядом (.fp.json): тот же отпечаток -> сборка и так сделана этим кодом и этими настройками, повторно не строим.
@@ -1840,8 +2182,8 @@ def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress, 
     """Собирает (если отпечаток не совпал) в рабочую папку главы через временную папку и подмену.
 
     force=True — не брать готовую сборку этого ключа. Старая уезжает в корзину.
-    При активном пресете конвейера сбрасывается только кеш листов (раскладка, дизер, PDF);
-    descreen / апскейл / кривая остаются в кеше страниц (process_files без from_scratch).
+    При активном пресете конвейера сбрасывается только кеш листов (раскладка, дизер, PDF).
+    Страницы (descreen, апскейл, кривая) из кеша; нет кеша — исходник. Считает их кнопка «Обработать».
     """
     import shutil
     base = CFG["out"] / "_cache" / nm
@@ -1861,7 +2203,7 @@ def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress, 
                 from . import pipeline as _pipe
                 if _pipe.is_active():
                     _pipe.drop_sheet_cache(nm, CFG["out"])
-                    log("[layout] кеш листов конвейера (раскладка, дизеринг, PDF) сброшен; descreen, апскейл и кривая берутся из кеша")
+                    log("[layout] кеш листов конвейера сброшен; готовые страницы из кеша, необработанные остаются исходниками")
             except Exception as e:  # noqa: BLE001
                 log(f"[layout] не удалось сбросить кеш листов: {e}")
         if base.is_dir():  # остатки прерванных сборок
@@ -1871,8 +2213,10 @@ def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress, 
                 shutil.rmtree(x, ignore_errors=True)
         stage = base / f".stage-{uuid.uuid4().hex[:6]}"
         t0 = time.time()
+        prev = work / nm
+        reuse_from = None if force or draft or not (prev / "manifest.json").is_file() else prev
         try:
-            res = build_item(d, opts, log, progress, out_root=stage)
+            res = build_item(d, opts, log, progress, out_root=stage, reuse_from=reuse_from)
             lk = print_lock(nm)  # печать могла начаться, пока собирали
             if lk and (not lk["rels"] or work_rel(nm) in lk["rels"]):
                 return {"locked": lk["reason"], "problems": None}
@@ -1893,7 +2237,8 @@ def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress, 
             fp[mode + "_s"] = round(time.time() - t0, 1)
             fpf.parent.mkdir(parents=True, exist_ok=True)
             fpf.write_text(json.dumps(fp, ensure_ascii=False), encoding="utf-8")
-            return {"problems": res.get("problems"), "reused": False, "force": force}
+            return {"problems": res.get("problems"), "reused": False, "force": force,
+                    "reused_sheets": int(res.get("reused_sheets") or 0), "sheets": res.get("sheets")}
         finally:
             shutil.rmtree(stage, ignore_errors=True)
 
@@ -2003,6 +2348,7 @@ def layout_api(body: dict) -> tuple[int, dict]:
         return 200, {"ok": True, "cached": False, "key": WORK_KEY, "job": jid, "force": force}
     jid, job = new_job("layout")
     job["title"] = ("Пересборка раскладки: " if force else "Раскладка: ") + nm
+    job["names"] = [nm]
     LAYOUT_JOBS[jk] = jid
 
     def _go():
@@ -2013,7 +2359,8 @@ def layout_api(body: dict) -> tuple[int, dict]:
         if r_.get("locked"):
             return {"ok": True, "locked": r_["locked"], "chapter": nm, "key": WORK_KEY, "force": force}
         return {"ok": True, "problems": r_.get("problems"), "chapter": nm, "key": WORK_KEY,
-                "reused": r_.get("reused"), "force": force, "seconds": round(time.time() - t0, 1)}
+                "reused": r_.get("reused"), "force": force, "reused_sheets": r_.get("reused_sheets"),
+                "sheets": r_.get("sheets"), "seconds": round(time.time() - t0, 1)}
     run_job(job, _go)
     return 200, {"ok": True, "cached": False, "key": WORK_KEY, "job": jid, "force": force}
 
@@ -2214,7 +2561,7 @@ def opts_from(body: dict) -> Options:
         if mo.get("cover_page") == o.cover_page and mo.get("cover_crop"):
             o.cover_crop = mo["cover_crop"]
     imp = body.get("imposition") or _cfg_layout_imposition()
-    if imp in ("cut", "saddle"):
+    if imp in ("cut", "saddle", "fuji"):
         o.imposition = imp
     if body.get("imposition") == "draft-saddle":
         o.imposition = "draft-saddle"
@@ -2222,7 +2569,7 @@ def opts_from(body: dict) -> Options:
         o.sig_sheets = max(1, min(20, int(body.get("sig_sheets") or 5)))
         o.stitch_holes = max(3, min(7, int(body.get("stitch_holes") or 5)))
         o.trim_marks = body.get("trim_marks") is not False
-    if o.imposition == "saddle":  # итоговое сшивание: листов в тетради = своё у главы, иначе общее по умолчанию (входит в ключ кеша)
+    if o.imposition in ("saddle", "fuji"):  # тетради: листов в тетради = своё у главы, иначе общее по умолчанию (входит в ключ кеша)
         try:
             o.signature_sheets = sig_info(str(body["chapter"]) if body.get("chapter") else None)["effective"]
         except Exception:
@@ -2402,7 +2749,7 @@ def align_set(name: str, body: dict) -> dict:
 
 
 MARKS_FILE = ".print_marks.json"
-PRINT_MARK_IMPS = ("normal", "cut", "saddle")
+PRINT_MARK_IMPS = ("normal", "cut", "saddle", "fuji")
 
 
 def _marks_path(name: str) -> Path:
@@ -2411,14 +2758,14 @@ def _marks_path(name: str) -> Path:
 
 def marks_get(name: str, mode: str) -> dict:
     if mode not in PRINT_MARK_IMPS:
-        raise ValueError("раскладка: normal|cut|saddle")
+        raise ValueError("раскладка: normal|cut|saddle|fuji")
     m = ((_read_json(_marks_path(name)) or {}).get("modes") or {}).get(mode) or {}
     return {str(k): v for k, v in (m.get("sides") or {}).items() if v in ("up", "down")}
 
 
 def marks_set(name: str, mode: str, side=None, mark=None, reset=False) -> dict:
     if mode not in PRINT_MARK_IMPS:
-        raise ValueError("раскладка: normal|cut|saddle")
+        raise ValueError("раскладка: normal|cut|saddle|fuji")
     p = _marks_path(name)
     if not p.parent.is_dir():
         raise ValueError("папка главы не найдена — сначала соберите")
@@ -2814,7 +3161,7 @@ def cover_leaves(name: str, imposition: str | None) -> dict:
         dname, man, out = reprint_resolve({"chapter": name})
         lp = leaves_plan(name, dname, man)
         if lp["leaves"]:
-            fold = 2 if lp["imposition"] in ("saddle", "cut") else 1  # saddle - лист сложен, cut - разрезан пополам
+            fold = 2 if lp["imposition"] in ("saddle", "fuji", "cut") else 1  # saddle/fuji - лист сложен, cut - разрезан пополам
             return {"leaves": lp["leaves"], "pages": n, "fold": fold, "stack": lp["leaves"] * fold,
                     "from": "сборка " + lp["imposition"] + (f", лист ×{fold} в корешке" if fold > 1 else "")}
     except Exception:
@@ -3263,7 +3610,7 @@ def _cfg_layout_imposition() -> str:
     """config.json layout.imposition: normal | cut - раскладка по умолчанию, если панель не передала."""
     try:
         v = (json.loads((Path(__file__).parent / "config.json").read_text(encoding="utf-8-sig")).get("layout") or {}).get("imposition")
-        return v if v in ("normal", "cut", "saddle") else "normal"
+        return v if v in ("normal", "cut", "saddle", "fuji") else "normal"
     except Exception:
         return "normal"
 
@@ -3283,23 +3630,133 @@ def _progress(job):
     return f
 
 
-# своя последовательная очередь задач обработки (сборка/раскладка/склейка): по одному, по порядку, отменяемо до старта;
-# загрузки идут своей очередью (tasks.py) и не ждут эту
+# Очередь обработки. Загрузки идут своей очередью (tasks.py) и эту не ждут.
+# Видеокарта, процессор и лёгкая работа — разные полосы: они идут одновременно,
+# если это разные тайтлы. В одном тайтле задания остаются друг за другом.
+# Внутри полосы — по одному: два апскейла или две сборки листов не стартуют вместе.
+# Раскладка — всегда полоса процессора, даже если страницы ещё не в кеше:
+# она стартует рядом с чужой обработкой. Движок видеокарты один (upscale.ENGINE_LOCK):
+# второй запуск ждёт конца текущего прогона, а не всей чужой очереди.
 PROC_WAIT: list = []
+PROC_RUN: set = set()
 PROC_CV = threading.Condition()
 
 
+def _scope_keys(names, projects) -> list:
+    """Ключ очереди тайтла: один проект (с учётом склейки проектов) ждёт сам себя."""
+    lib = None
+    try:
+        lib = library.load(CFG["out"])
+    except Exception:  # noqa: BLE001
+        lib = None
+    out = []
+    for n in names or []:
+        pid = _proj_of_item(lib, n) if lib else None
+        out.append(pid or ("ch:" + str(n)))
+    for p in projects or []:
+        fp = _final_proj(lib, p) if lib else None
+        out.append(fp or ("pr:" + str(p)))
+    seen = []
+    for k in out:
+        if k and k not in seen:
+            seen.append(k)
+    return seen
+
+
+def _resources_for(job) -> list:
+    kind = job.get("kind")
+    if kind in ("upscale", "process"):
+        return ["gpu"]
+    # Раскладка не занимает полосу видеокарты. Необработанные страницы она досчитает
+    # сама, а realesrgan в этот момент сериализует ENGINE_LOCK.
+    if kind in ("layout", "build", "pipeline", "rebuild", "merge"):
+        return ["cpu"]
+    return ["light"]
+
+
+def _prepare_job(job) -> None:
+    if not job.get("resources"):
+        job["resources"] = _resources_for(job)
+    if job.get("scope") is None:
+        job["scope"] = _scope_keys(job.get("names") or [], job.get("projects") or [])
+    job["lane"] = "processing"
+
+
+def _scope_waiting(job_id) -> bool:
+    """Впереди в том же тайтле ещё есть задание (идёт или ждёт)."""
+    scope = set((JOBS.get(job_id) or {}).get("scope") or [])
+    if not scope:
+        return False
+    for jid in PROC_WAIT:
+        if jid == job_id:
+            return False
+        other = JOBS.get(jid) or {}
+        if other.get("cancel"):
+            continue
+        if scope & set(other.get("scope") or []):
+            return True
+    return False
+
+
+def _lane_blocked(job_id) -> bool:
+    """Полоса занята, либо в этом тайтле раньше стоит другое задание, либо впереди своя полоса."""
+    job = JOBS.get(job_id) or {}
+    if job.get("cancel"):
+        return False
+    need = set(job.get("resources") or ["cpu"])
+    busy = set()
+    for jid in PROC_RUN:
+        busy |= set((JOBS.get(jid) or {}).get("resources") or [])
+    if need & busy:
+        return True
+    if _scope_waiting(job_id):
+        return True
+    for jid in PROC_WAIT:
+        if jid == job_id:
+            break
+        other = JOBS.get(jid) or {}
+        if other.get("cancel") or jid in PROC_RUN:
+            continue
+        if need & set(other.get("resources") or []):
+            # Раньше встали в ту же полосу. Пропускаем только если их держит свой тайтл,
+            # а эта полоса уже свободна — иначе сборка другого тайтла не обгонит чужой апскейл.
+            if not _scope_waiting(jid):
+                return True
+    return False
+
+
+def proc_position(job) -> int | None:
+    jid = job.get("id")
+    if job.get("stage") != "queued":
+        return None
+    try:
+        wait = list(PROC_WAIT)
+    except RuntimeError:
+        return None
+    if jid not in wait:
+        return None
+    n = 0
+    for other_id in wait:
+        if other_id == jid:
+            break
+        other = JOBS.get(other_id) or {}
+        if other.get("state") == "running" and not other.get("cancel"):
+            n += 1
+    return n + 1
+
+
 def run_job(job, fn):
+    _prepare_job(job)
     with PROC_CV:
         PROC_WAIT.append(job["id"])
-    job["lane"] = "processing"
     def work():
         try:
             with PROC_CV:
-                while PROC_WAIT and PROC_WAIT[0] != job["id"] and not job.get("cancel"):
+                while not job.get("cancel") and _lane_blocked(job["id"]):
                     PROC_CV.wait(1.0)
-            if job.get("cancel"):
-                raise RuntimeError("отменено в очереди обработки")
+                if job.get("cancel"):
+                    raise RuntimeError("отменено в очереди обработки")
+                PROC_RUN.add(job["id"])
             job["stage"] = "start"
             job["started"] = time.time()
             if job.get("nolock"):  # t306: долгий апскейл не держит общий LOCK (остальное API работает)
@@ -3314,6 +3771,7 @@ def run_job(job, fn):
             job["result"] = {"ok": False, "error": "error", "message": f"{type(e).__name__}: {e}"}
         finally:
             with PROC_CV:
+                PROC_RUN.discard(job["id"])
                 if job["id"] in PROC_WAIT:
                     PROC_WAIT.remove(job["id"])
                 PROC_CV.notify_all()
@@ -3352,24 +3810,17 @@ def exec_download(t: dict, progress, chapter_progress, log) -> dict:
     if t.get("sub") == "update":
         from . import update as upd
         vols = [str(v) for v in p["volumes"]] if p.get("volumes") is not None else None
+        # Панель: «Обновить» только докачивает. Склейки и A4 не собираются (assemble=False).
         res = upd.execute(p["project"], vols, CFG["input"], CFG["out"], o, log=log, progress=progress,
-                          chapter_progress=chapter_progress)
+                          chapter_progress=chapter_progress, assemble=False)
         if t.get("print_after"):
-            # «после скачивания и сборки»: новые главы вне склеек собираем, чтобы было что показать в превью
-            in_b = {b["id"] for b in res.get("bundles") or []}
-            lib = library.load(CFG["out"])
-            for e in res.get("downloaded") or []:
-                name = e.get("folder")
-                if not name or any(name in (lib["bundles"].get(b) or {}).get("chapters", []) for b in in_b):
-                    continue
-                try:
-                    build_chapter(CFG["input"] / name, CFG["out"], o, log=log, progress=progress)
-                except Exception as ex:  # noqa: BLE001
-                    log(f"сборка {name}: {type(ex).__name__}: {ex}")
+            log("скачивание не собирает листы — печать после загрузки не подготовится, раскладка отдельно")
         return res
     from .run import run_url
+    # build=False: очередь скачивания не вызывает раскладку и не гоняет конвейер внутри сборки.
+    # merge_volume из старых записей queue.json игнорируется — склейка остаётся отдельной кнопкой.
     return run_url(p["url"], rtl=o.rtl, reading=o.reading, size=o.size, book_format=o.book_format, marks=o.marks, chapter=p.get("chapter") or None,
-                   volume=str(p.get("volume") or "").strip() or None, merge_volume=bool(p.get("merge_volume")),
+                   volume=str(p.get("volume") or "").strip() or None, merge_volume=False, build=False,
                    margin_mm=o.margin_mm, spreads_alone=o.spreads_alone, page_numbers=o.page_numbers, side_marks=o.side_marks, cover=o.cover, cover_style=o.cover_style,
                    cover_page=o.cover_page, input_root=CFG["input"], out_root=CFG["out"], request_adapter=True,
                    log=log, progress=progress, chapter_progress=chapter_progress)
@@ -3449,11 +3900,13 @@ def tetrad_view(name: str, dname: str, man: dict, dry: bool):
     from . import duplex, tetrads
     lp = leaves_plan(name, dname, man)
     its = [it for it in lp["items"] if it.get("sig")]
-    if lp.get("imposition") != "saddle" or not its:
+    if lp.get("imposition") not in ("saddle", "fuji") or not its:
         return None
     by: dict[int, dict] = {}
     for it in its:
-        tt = by.setdefault(it["sig"]["t"], {"t": it["sig"]["t"], "leaves": [], "sheets": [], "pages": set()})
+        tt = by.setdefault(it["sig"]["t"], {"t": it["sig"]["t"], "leaves": [], "sheets": [], "pages": set(), "paste": False})
+        if it["sig"].get("paste"):
+            tt["paste"] = True
         tt["leaves"].append(it["leaf"])
         for sd in (it.get("face"), it.get("back")):
             if sd:
@@ -3976,19 +4429,35 @@ def leaves_plan(name: str, dname: str, man: dict) -> dict:
     items = [{"leaf": L, "face": side_info(2 * L - 1), "back": side_info(2 * L)} for L in range(1, n + 1)]
     tet = 0
     opt = man.get("options") or {}
-    if (opt.get("imposition") or man.get("imposition")) == "saddle" and n:
-        # t343: сшивание - тетрадь/лист в тетради считаем так же, как раскладка (тетрадь = S листов, последняя короче)
-        try:
-            from .layout import _cfg_signature_sheets
-            S = max(1, int(opt.get("signature_sheets") or _cfg_signature_sheets() or 5))
-        except Exception:
-            S = 5
+    imp = (opt.get("imposition") or man.get("imposition"))
+    if imp in ("saddle", "fuji") and n:
+        stored = []
+        ok_sig = True
         for it in items:
-            t, j = (it["leaf"] - 1) // S + 1, (it["leaf"] - 1) % S + 1
-            it["sig"] = {"t": t, "j": j, "n": min(S, n - (t - 1) * S)}
-        tet = (n - 1) // S + 1
+            src = have.get(2 * it["leaf"] - 1) or have.get(2 * it["leaf"]) or {}
+            sig = src.get("sig") if isinstance(src, dict) else None
+            if not (isinstance(sig, dict) and sig.get("t") and sig.get("j") and sig.get("n")):
+                ok_sig = False
+                break
+            stored.append({"t": int(sig["t"]), "j": int(sig["j"]), "n": int(sig["n"]),
+                           **({"paste": True} if sig.get("paste") else {})})
+        if ok_sig and len(stored) == n:
+            for it, sig in zip(items, stored):
+                it["sig"] = sig
+            tet = max(s["t"] for s in stored)
+        elif imp in ("saddle", "fuji"):
+            # t343: сшивание без записи sig в манифесте — тетрадь = S листов, последняя короче
+            try:
+                from .layout import _cfg_signature_sheets
+                S = max(1, int(opt.get("signature_sheets") or _cfg_signature_sheets() or 5))
+            except Exception:
+                S = 5
+            for it in items:
+                t, j = (it["leaf"] - 1) // S + 1, (it["leaf"] - 1) % S + 1
+                it["sig"] = {"t": t, "j": j, "n": min(S, n - (t - 1) * S)}
+            tet = (n - 1) // S + 1
     return {"leaves": n, "sides": len(have), "items": items, "total_pages": len(allp), "tetrads": tet,
-            "imposition": (man.get("options") or {}).get("imposition") or man.get("imposition") or "normal"}
+            "imposition": imp or "normal"}
 
 
 def _calib_layout() -> dict:
@@ -4048,10 +4517,11 @@ def queue_payload() -> dict:
         if pid in lib["projects"]:
             scheds.append({"project": pid, "title": lib["projects"][pid]["title"], **(q.schedule_view(pid) or {})})
     st = q.data["settings"]
+    from . import pace
     return {"settings": st, "counts": q.counts(), "tasks": [q.view(t) for t in active],
             "history": [q.view(t) for t in hist[:200]], "schedules": scheds, "force_dry": CFG["force_dry"],
             "night_next": tasks.now_s(tasks.night_start(st)), "prints": printed.history(lib, CFG["out"]),
-            "printers": printers(), "now": tasks.now_s()}
+            "printers": printers(), "now": tasks.now_s(), "paces": pace.catalog(st)}
 
 
 def print_preview(name: str, sheets) -> dict:
@@ -4127,7 +4597,7 @@ def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -
     jid, job = new_job("process")
     label = plan[0][1] if len(plan) == 1 else f"{plan[0][1]} … ({len(plan)} гл.)"
     job.update(title=("Переобработка: " if from_scratch else "Обработка: ") + label, from_scratch=bool(from_scratch),
-               total=total, nolock=True)  # nolock: долгий 4× не держит общий LOCK (как апскейл)
+               total=total, nolock=True, names=[nm for _n, nm, _f in plan])  # nolock: долгий 4× не держит общий LOCK
     for n, _nm, _f in plan:
         PROCESS_JOBS[n] = jid
 
@@ -4419,9 +4889,17 @@ class H(BaseHTTPRequestHandler):
                 except (ValueError, OSError) as e:
                     return self._json({"ok": False, "error": str(e), "message": str(e)}, 400)
             if path.startswith("/dthumb/") and path.endswith(".jpg"):
+                from urllib.parse import unquote as _uq
                 ch, _, sn = path[len("/dthumb/"):-4].partition("/")
-                f = CFG["input"] / ch / DELETED_DIR / sn
-                if not ch or not sn or "/" in sn or ".." in (ch, sn) or not f.is_file():
+                ch, sn = _uq(ch), _uq(sn)
+                if ch.startswith("xextra-"):
+                    bid = ch[len("xextra-"):]
+                    f = library.bundle_extra_dir(CFG["out"], bid) / DELETED_DIR / sn
+                    bad = not bid or not sn or "/" in sn or "\\" in sn or ".." in (bid, sn) or "/" in bid or "\\" in bid
+                else:
+                    f = CFG["input"] / ch / DELETED_DIR / sn
+                    bad = not ch or not sn or "/" in sn or ".." in (ch, sn)
+                if bad or not f.is_file():
                     return self._json({}, 404)
                 import io
 
@@ -4463,31 +4941,19 @@ class H(BaseHTTPRequestHandler):
 
     def _enqueue_download(self, sub: str, body: dict, pid: str | None) -> dict:
         q = queue()
-        keep = ("url", "chapter", "volume", "merge_volume", "volumes", "project", "rtl", "reading", "size", "book_format", "marks", "margin_mm",
-                "spreads_alone", "cover", "cover_style", "cover_page", "page_numbers", "side_marks")
+        keep = ("url", "chapter", "volume", "volumes", "project")
         params = {k: body.get(k) for k in keep if body.get(k) is not None}
-        if params.get("marks") == "corners":
-            params["marks"] = "through"   # старые задания: угловые -> сквозные
-        if params.get("size") in (None, "", "standard"):
-            params["size"] = "max_a4"     # старые задания: standard/пусто -> Максимум A4
         if sub == "update":
             lib = library.load(CFG["out"])
             title = "Обновить: " + (lib["projects"].get(pid) or {}).get("title", pid)
             params["project"] = pid
         else:
             title, pid = run_title(params["url"], params)
-        t = q.add("download", title, params, sub=sub, project=pid, start=body.get("start"),
-                  extra={"print_after": bool(body.get("print_after"))})
-        pt = None
-        if body.get("print_after"):
-            # печать «после скачивания и сборки»: сама не стартует — станет «ждёт подтверждения» с превью
-            pt_prn = pick_printer(body)
-            pt = q.add("print", f"Печать после: {title}", {}, start=None, state="waiting_dl",
-                       extra={"after": t["id"], "items": [], "printer": pt_prn})
+        t = q.add("download", title, params, sub=sub, project=pid, start=body.get("start"))
         v = q.view(t)
         return {"ok": True, "job": t["job"], "task": t["id"], "state": t["state"], "state_label": v["state_label"],
                 "position": v.get("position", 0), "not_before": t.get("not_before"), "title": title,
-                "print_task": pt["id"] if pt else None}
+                "print_task": None}
 
     def do_POST(self):
         path = urlparse(self.path).path
@@ -4500,6 +4966,8 @@ class H(BaseHTTPRequestHandler):
                 opts = opts_from(body)
                 jid, job = new_job("build")
                 nm = d["id"] if isinstance(d, dict) else d.name
+                job["names"] = [nm]
+                job["title"] = "Сборка: " + nm
                 run_job(job, lambda: {"ok": True, "problems": build_item(
                     d, opts, lambda *x: job["log"].append(" ".join(map(str, x))), _progress(job))["problems"],
                     "chapter": nm})
@@ -4674,6 +5142,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(bundle_set_covers(str(body["name"]), bool(body.get("on"))))
             if path == "/api/bundle/slot":
                 return self._json(bundle_upload_slot(str(body["name"]), str(body["slot"]), body["data_b64"], body.get("filename")))
+            if path == "/api/bundle/extra":
+                return self._json(move_bundle_extra(str(body["name"]), int(body["page"]), int(body.get("dir") or body.get("direction") or 1)))
             if path == "/api/bot-tasks/assemble":
                 return self._json(bot_assemble(str(body["id"])))
             if path == "/api/layout-settings":
@@ -4736,11 +5206,7 @@ class H(BaseHTTPRequestHandler):
                 raise KeyError("bot-tasks: create|slot|spine|status|result")
             if path == "/api/merge":
                 rec = library.make_bundle(CFG["out"], list(body.get("chapters") or []), body.get("title") or None)
-                opts = opts_from(body)
-                jid, job = new_job("merge")
-                run_job(job, lambda: {"ok": True, "chapter": rec["id"], "problems": build_item(
-                    rec, opts, lambda *x: job["log"].append(" ".join(map(str, x))), _progress(job))["problems"]})
-                return self._json({"ok": True, "job": jid, "bundle": rec})
+                return self._json({"ok": True, "bundle": rec})
             if path == "/api/delete/plan":
                 return self._json({"ok": True, **delete_plan(list(body.get("names") or []))})
             if path == "/api/delete":
@@ -4839,6 +5305,7 @@ class H(BaseHTTPRequestHandler):
                 if not body.get("plan"):
                     return self._json(self._enqueue_download("update", body, pid))
                 jid, job = new_job("update")
+                job["projects"] = [pid]
                 lg = lambda *x: job["log"].append(" ".join(map(str, x)))  # noqa: E731
                 if body.get("plan"):
                     run_job(job, lambda: {"ok": True, "plan": upd.make_plan(pid, CFG["input"], CFG["out"], log=lg)})
@@ -4963,7 +5430,8 @@ class H(BaseHTTPRequestHandler):
                     blk = pending_ack_block(body, bool(body.get("dry_run", True)))
                     if blk:
                         return self._json(*blk)
-                    r = duplex_print(CALIB_NAME, [1, 2], "manual", "front", dry, printer=pick_printer(body), title="Калибровочный лист", origin="калибровка")
+                    from .printing import opts_from as print_opts_from
+                    r = duplex_print(CALIB_NAME, [1, 2], "manual", "front", dry, printer=pick_printer(body), title="Калибровочный лист", origin="калибровка", popts=print_opts_from(body))
                     return self._json({"ok": True, **r})
                 return self._json({"ok": True, **calib_test_build()})
             if path == "/api/session":
@@ -5375,6 +5843,20 @@ class H(BaseHTTPRequestHandler):
                     duplex.update_pending(CFG["out"], rec["id"], chunk=ch)
                 fin = duplex.finish_pending(CFG["out"], rec["id"], "done")
                 return self._json({"ok": True, "plan": plan, "pending": fin, **tetrad_close(rec, "done")})
+            if path == "/api/restart":
+                if body.get("confirm") is not True:
+                    return self._json({"error": "перезапуск только с подтверждением"}, 400)
+                busy = busy_payload()
+                if busy.get("busy") and body.get("force") is not True:
+                    bits = []
+                    for j in busy.get("jobs") or []:
+                        label = j.get("ch_label") or j.get("kind") or "задача"
+                        bits.append(f"{label} {j.get('done')}/{j.get('total')}".strip())
+                    if busy.get("print_jobs"):
+                        bits.append(f"печать: {busy['print_jobs']}")
+                    return self._json({"error": "Сейчас идёт: " + "; ".join(bits),
+                                       "need_confirm": "busy", "busy": busy}, 409)
+                return self._json(schedule_restart())
             return self._json({"error": "not found"}, 404)
         except KeyError as e:
             return self._json({"error": str(e)}, 404)
@@ -5540,7 +6022,10 @@ def main(argv=None):
     ap.add_argument("--print-dry-run", action="store_true", help="кнопка печати только показывает команду")
     ap.add_argument("--state-dir", default=None, help="где queue.json и print_marks.json (по умолчанию print_out)")
     ap.add_argument("--no-scheduler", action="store_true", help="не запускать автообновления по расписанию")
+    global RESTART_ARGS, RESTART_PORT
     a = ap.parse_args(argv)
+    RESTART_ARGS = list(sys.argv[1:] if argv is None else argv)
+    RESTART_PORT = a.port
     CFG.update(input=Path(a.input), out=Path(a.out), force_dry=a.print_dry_run)
     upscale.set_root(CFG["input"].parent / "downloads_up", CFG["input"])  # t306: апскейленные страницы рядом с downloads
     CFG["out"].mkdir(parents=True, exist_ok=True)
@@ -5551,6 +6036,8 @@ def main(argv=None):
                     planner=planner, items_after=items_after, scheduler=not a.no_scheduler,
                     log=lambda *x: print(*x, flush=True))
     Q[:] = [q]
+    from . import pace
+    pace.bind_queue(q)
     q.start()
     from . import printjobs
     printjobs.init(CFG["out"])

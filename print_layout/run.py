@@ -14,6 +14,7 @@ import argparse
 import inspect
 import json
 import sys
+import threading
 import traceback
 from pathlib import Path
 
@@ -95,12 +96,21 @@ def run_url(url: str, rtl: bool = False, marks: str = "through", target: str = "
     merging = merge_volume and len(metas) > 1 and not probe
     if merging:
         log(f"глав {len(metas)}: качаю все, затем склейка тома (отдельные главы не собираю — собрать можно в панели)")
-    for ci, meta in enumerate(metas, 1):
+    from . import pace
+    chapter_slots = 1 if probe or build or len(metas) <= 1 else pace.chapter_slots(adapter.name)
+    if chapter_slots > 1:
+        log(f"скорость: {pace.LABEL['chapters']} ({adapter.name})")
+    res["chapters"] = [None] * len(metas)
+    state_lock = threading.Lock()
+
+    def one(pair):
+        nonlocal worst
+        ci, meta = pair
         if chapter_progress and not probe:  # очередь: «глава X из Y»; там же проверка паузы/отмены
             chapter_progress(ci, len(metas), meta.title or meta.folder)
         ch = {"chapter": meta.folder, "title": meta.title, "source_url": meta.url, "site": meta.site,
               "warnings": meta.warnings}
-        res["chapters"].append(ch)
+        res["chapters"][ci - 1] = ch
         log(f"[{meta.site}] {meta.folder}  {meta.title}")
         if probe:
             try:
@@ -108,26 +118,38 @@ def run_url(url: str, rtl: bool = False, marks: str = "through", target: str = "
                 ch["reading_hint"] = meta.reading  # после list_pages: адаптер мог уточнить направление по размерам страниц
             except AuthRequired as e:
                 ch.update(status="auth_required", error="auth_required", message=str(e), auth=e.info())
-                worst = "auth_required" if worst in ("ok", "probe") else worst; continue
+                with state_lock:
+                    worst = "auth_required" if worst in ("ok", "probe") else worst
+                return
             except Exception as e:
                 ch.update(status=getattr(e, "code", "error"), error=getattr(e, "code", "error"), message=str(e))
-                worst = "error"; continue
+                with state_lock:
+                    worst = "error"
+                return
             folder = Path(input_root) / meta.folder
             ch.update(status="probe", pages=len(pages), chapter_dir=str(folder),
                       already_downloaded=sum(1 for p in pages if folder.is_dir() and existing_page(folder, p.index)),
                       first_pages=[{"index": p.index, "url": p.url, "fallback_urls": p.fallback_urls, "ext": p.ext,
                                     "size": p.size, "width": p.width, "height": p.height} for p in pages[:5]])
-            continue
+            return
         try:
             dl = download_chapter(adapter, meta, input_root, log=log, progress=progress)
             ch["reading_hint"] = meta.reading  # list_pages внутри download_chapter
         except AuthRequired as e:
             ch.update(status="auth_required", error="auth_required", message=str(e), auth=e.info())
-            worst = "auth_required" if worst == "ok" else worst; continue
+            with state_lock:
+                worst = "auth_required" if worst == "ok" else worst
+            return
         except SourceError as e:
-            ch.update(status=e.code, error=e.code, message=str(e)); worst = "error"; continue
+            ch.update(status=e.code, error=e.code, message=str(e))
+            with state_lock:
+                worst = "error"
+            return
         except Exception as e:
-            ch.update(status="error", error="error", message=f"{type(e).__name__}: {e}"); worst = "error"; continue
+            ch.update(status="error", error="error", message=f"{type(e).__name__}: {e}")
+            with state_lock:
+                worst = "error"
+            return
         chapter_dir = Path(dl["folder"])
         pages = list_pages(chapter_dir)
         try:  # библиотека: проект → том → глава (print_out/library.json)
@@ -142,12 +164,14 @@ def run_url(url: str, rtl: bool = False, marks: str = "through", target: str = "
         if is_webtoon:
             ch.update(status="webtoon", error="webtoon", message="вебтун, раскладка A4 пока не поддержана "
                       f"({tall} из {len(pages)} кадров выше 3× ширины)")
-            worst = "webtoon" if worst == "ok" else worst
-            continue
+            with state_lock:
+                worst = "webtoon" if worst == "ok" else worst
+            return
         if tall:
             meta.warnings.append(f"{tall} кадр(ов) выше 3× ширины — на A4 будут мелкими")
         if not build or merging:
-            ch["status"] = "downloaded"; continue
+            ch["status"] = "downloaded"
+            return
         prev_man = Path(out_root) / meta.folder / "manifest.json"
         if not dl["downloaded"] and prev_man.is_file():
             # ничего нового не скачано, сборка уже есть — не пересобираем (сохраняются настройки раскладки главы)
@@ -157,7 +181,7 @@ def run_url(url: str, rtl: bool = False, marks: str = "through", target: str = "
                 ch.update(status="ok", sheets=pm["sheets"], problems=pm.get("problems", []), reused_build=True,
                           out_dir=str(prev_man.parent), pdf=str(prev_man.parent / pm["pdf"]))
                 log("  сборка уже есть, новых страниц нет — не пересобираю")
-                continue
+                return
             except (ValueError, KeyError, OSError):
                 pass
         opts = Options(rtl=rtl, reading=(reading or ("rtl" if rtl else "auto")), marks=marks, spreads_alone=spreads_alone, cover=cover, cover_page=cover_page,
@@ -184,8 +208,12 @@ def run_url(url: str, rtl: bool = False, marks: str = "through", target: str = "
                   print_command=print_command(meta.folder),
                   print_command_sheets_example=print_command(meta.folder, "1-3"),
                   print_dry_run_command=print_command(meta.folder, dry=True))
-        if man["problems"] and worst == "ok":
-            worst = "layout_problems"
+        with state_lock:
+            if man["problems"] and worst == "ok":
+                worst = "layout_problems"
+
+    pace.run_limited(list(enumerate(metas, 1)), one, chapter_slots)
+    res["chapters"] = [c for c in res["chapters"] if c]
     if probe and worst == "ok":
         worst = "probe"
     if probe:

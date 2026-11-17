@@ -86,4 +86,31 @@ el.addEventListener('click',async e=>{
 async function poll(){clearTimeout(timer);try{S=await (await fetch('/api/print/status')).json()}catch(e){}render();
   timer=setTimeout(poll,S&&(S.active||[]).length?1500:document.hidden?15000:5000)}
 window.mpPrintbarPoll=poll;poll();
+async function restartPanel(force){
+  const btn=document.getElementById('restartBtn');
+  if(!force&&!confirm('Перезапустить панель?\nСтраница обновится сама через несколько секунд.\nИдущая загрузка после перезапуска продолжится. Печать сама не повторится.'))return;
+  let r,j={};
+  try{
+    r=await fetch('/api/restart',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:true,force:!!force})});
+    j=await r.json();
+  }catch(e){alert('Панель не ответила: '+e.message);return}
+  if(r.status===409&&j.need_confirm==='busy'&&!force){
+    if(confirm(j.error+'\n\nВсё равно перезапустить? Текущая задача прервётся.'))return restartPanel(true);
+    return;
+  }
+  if(!r.ok){alert(j.error||('Не удалось перезапустить: '+r.status));return}
+  if(btn)btn.disabled=true;
+  const t0=Date.now();let down=false;
+  const tick=async()=>{
+    if(Date.now()-t0>30000){location.reload();return}
+    try{
+      const x=await fetch('/api/busy',{cache:'no-store'});
+      if(x.ok&&down){location.reload();return}
+    }catch(e){down=true}
+    setTimeout(tick,400);
+  };
+  setTimeout(tick,800);
+}
+const rb=document.getElementById('restartBtn');
+if(rb)rb.addEventListener('click',()=>restartPanel(false));
 })();

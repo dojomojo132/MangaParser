@@ -187,6 +187,7 @@ def _mb_host(host) -> bool:
 class MangaBuff(Adapter):
     name = "mangabuff"
     domains = ("mangabuff.ru",)
+    needs_account = True
 
     @staticmethod
     def _parts(url):

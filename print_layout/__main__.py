@@ -50,8 +50,9 @@ def main(argv=None):
     ap.add_argument("--no-page-numbers", action="store_true", help="без мелких номеров страниц (тогда — прежняя подпись)")
     ap.add_argument("--no-side-marks", action="store_true", help="без метки стороны листа «л.N · 1/2»")
     ap.add_argument("--spreads-alone", action="store_true", help="развороты (ширина > высоты) — по одному на лист")
-    ap.add_argument("--imposition", choices=["normal", "cut", "saddle", "draft-saddle"], default="normal",
-                    help="draft-saddle — черновик: одна сторона, тетради, сшивка по центру (сборка в <глава>/draft/)")
+    ap.add_argument("--imposition", choices=["normal", "cut", "saddle", "fuji", "draft-saddle"], default="normal",
+                    help="fuji — Фудживание (твёрдый переплёт: тетради, первый и последний лист пустые под наклейку); "
+                         "draft-saddle — черновик: одна сторона, тетради, сшивка по центру (сборка в <глава>/draft/)")
     ap.add_argument("--draft-variant", choices=["spreads", "single"], default="spreads",
                     help="spreads — полные развороты (листы через один печатью внутрь/наружу); single — все наружу")
     ap.add_argument("--sig-sheets", type=int, default=5, help="листов в тетради черновика (по умолчанию 5)")
