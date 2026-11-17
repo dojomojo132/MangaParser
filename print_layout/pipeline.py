@@ -1082,7 +1082,7 @@ LEGACY_PRESETS = {None, "", "off", "legacy", "none", "as-now"}
 
 
 def _read_full_config() -> dict:
-    p = HERE / "config.json"
+    p = CFG_PATH
     try:
         return json.loads(p.read_text(encoding="utf-8-sig"))
     except Exception:
@@ -1162,9 +1162,30 @@ def effective_preset(page_key: str | None, fallback: str | None = None, cache: P
     return fallback if fallback is not None else active_preset()
 
 
+def backend_name(cfg: dict | None = None) -> str:
+    """Где считать весь конвейер страницы: local («дома», по умолчанию) или cloud (manga-pipeline-api).
+
+    Это не upscale.backend: тот ключ только про шаг 4× через manga-upscale-api.
+    """
+    pipe = ((cfg if cfg is not None else _read_full_config()).get("pipeline") or {})
+    value = str(pipe.get("backend") or "local").strip().lower()
+    return "cloud" if value in ("cloud", "modal", "remote", "облако") else "local"
+
+
+def save_backend(name: str | None) -> dict:
+    """Пишет только pipeline.backend. upscale.* и остальные разделы config не трогает."""
+    value = "cloud" if str(name or "").strip().lower() in ("cloud", "modal", "remote", "облако") else "local"
+
+    def _mut(pipe: dict) -> None:
+        pipe["backend"] = value
+
+    _atomic_write_pipeline(_mut)
+    return {"ok": True, "backend": value}
+
+
 def save_active_preset(name: str | None) -> dict:
     """Пишет только pipeline.active_preset, остальные разделы config не трогает."""
-    p = HERE / "config.json"
+    p = CFG_PATH
     try:
         data = json.loads(p.read_text(encoding="utf-8-sig"))
     except Exception:
@@ -1207,7 +1228,7 @@ def api_state() -> dict:
                 "label": (STEP_CATALOG.get(sid) or {}).get("label") or sid,
                 "on": bool(st.get("on")),
             })
-    return {
+    state = {
         "ok": True,
         "active_preset": active,
         "legacy": not is_active(cfg),
@@ -1215,7 +1236,15 @@ def api_state() -> dict:
         "page_steps": page_steps,
         "page_overrides": ov,
         "cache_root": str(cache_root()),
+        "backend": backend_name(cfg),
+        "cloud": {"configured": False, "base": ""},
     }
+    try:
+        from .cloud_pipeline import base_url, token_configured
+        state["cloud"] = {"configured": bool(token_configured()), "base": base_url()}
+    except Exception:
+        pass
+    return state
 
 
 def proc_cfg(live_config: dict | None = None) -> dict:
@@ -1368,8 +1397,17 @@ def process_files(files: list[Path], *, chapter: str, preset: str | None = None,
     """Обработать список исходников. Пресет страницы важнее переданного/глобального.
 
     progress(stage, done, total) — после каждой исходной страницы (t459: счётчик в стадии pipeline).
+    pipeline.backend=cloud отправляет главу в manga-pipeline-api. cache_only и engine_hook
+    остаются на домашнем пути: сборка кеш не пересчитывает, тесты движка не ходят в облако.
     """
     cfg = proc_cfg(live_config)
+    if engine_hook is None and not cache_only and backend_name(cfg) == "cloud":
+        from .cloud_pipeline import run_cloud
+        return run_cloud(
+            files, chapter=chapter, preset=preset, from_scratch=from_scratch, log=log,
+            live_config=cfg, progress=progress, cancelled=cancelled, skip_legacy=skip_legacy,
+            stage=stage,
+        )
     cache = default_cache()
     out = []
     n = max(1, len(files))
@@ -2025,7 +2063,7 @@ def _user_presets_only(pipe: dict) -> dict:
 
 def _atomic_write_pipeline(mutator):
     """Читает весь config, меняет только раздел pipeline, пишет атомарно. Не затирает webhook и пр."""
-    p = HERE / "config.json"
+    p = CFG_PATH
     try:
         data = json.loads(p.read_text(encoding="utf-8-sig"))
     except Exception:

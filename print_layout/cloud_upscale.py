@@ -45,7 +45,7 @@ _FN = None
 _FN_LOCK = threading.Lock()
 _SECRET = re.compile(
     r"(?i)(authorization\s*:\s*bearer\s+)\S+"
-    r"|((?:MODAL_TOKEN_(?:ID|SECRET)|MANGA_UPSCALE_TOKEN)\s*=\s*)\S+"
+    r"|((?:MODAL_TOKEN_(?:ID|SECRET)|MANGA_UPSCALE_TOKEN|MANGA_PIPELINE_TOKEN)\s*=\s*)\S+"
 )
 
 

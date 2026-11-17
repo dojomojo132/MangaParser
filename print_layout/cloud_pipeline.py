@@ -1,0 +1,736 @@
+"""Клиент облачного конвейера manga-pipeline-api (HTTP, без Modal SDK).
+
+GPU сервиса делает descreen → 4× → кривую. Панель забирает итоги (PNG после кривой)
+в тот же кеш, что и локальный process_source, чтобы раскладка, дизер и печать
+шли прежним путём. PDF главы, если облако его собрало, кладётся рядом в кеш
+и для печати панели не подменяет локальную раскладку.
+
+Токен читается из MANGA_PIPELINE_TOKEN или из файла в профиле пользователя
+(%USERPROFILE%\\.manga_pipeline_token). В логи и исключения не попадает.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import time
+import uuid
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Callable
+
+from PIL import Image
+
+from . import pipeline
+
+Image.MAX_IMAGE_PIXELS = None
+
+DEFAULT_BASE = "https://vgumen7--manga-pipeline-api-api.us-east.modal.run"
+MAX_UPLOAD = 80 * 1024 * 1024
+ALLOWED_SUFFIX = {".png", ".jpg", ".jpeg", ".webp", ".avif", ".bmp", ".tif", ".tiff"}
+LOCAL_HINT = "Можно переключить «Где обрабатывать» на «дома» и посчитать на этом ПК."
+_SOURCE_META = {
+    "site", "url", "title", "folder", "pages", "downloaded_at", "series", "volume",
+    "chapter", "kind", "source_id", "reading", "page_urls",
+}
+
+
+class CloudPipelineError(RuntimeError):
+    """Облако не смогло посчитать страницы. Панель не падает: сообщение и предложение локального пути."""
+
+    def __init__(self, message: str, *, offer_local: bool = True):
+        super().__init__(message)
+        self.offer_local = offer_local
+
+
+def cloud_fail(message: str) -> CloudPipelineError:
+    text = (message or "облачная обработка не удалась").strip()
+    if "дома" not in text:
+        text = text + " " + LOCAL_HINT
+    return CloudPipelineError(text, offer_local=True)
+
+
+def redact(text: str, token: str | None = None) -> str:
+    """Убрать токен и заголовок Bearer из текста, который может уйти в лог или в ответ панели."""
+    if not text:
+        return ""
+    out = str(text)
+    if token and token in out:
+        out = out.replace(token, "***")
+    out = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{6,}", r"\1***", out)
+    out = re.sub(r"(?i)(MANGA_PIPELINE_TOKEN\s*[=:]\s*)\S+", r"\1***", out)
+    return out
+
+
+def token_paths() -> list[Path]:
+    """Кандидаты файла токена вне репозитория. Каталог можно переопределить MANGA_PIPELINE_TOKEN_FILE."""
+    found: list[Path] = []
+    explicit = (os.environ.get("MANGA_PIPELINE_TOKEN_FILE") or "").strip()
+    if explicit:
+        found.append(Path(explicit))
+    home = (os.environ.get("USERPROFILE") or os.environ.get("HOME") or "").strip()
+    if not home:
+        home = str(Path.home())
+    found.append(Path(home) / ".manga_pipeline_token")
+    uniq: list[Path] = []
+    seen = set()
+    for p in found:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            uniq.append(p)
+    return uniq
+
+
+def load_token() -> str:
+    """Токен HTTP. Пустая строка — не задан. Значение никуда не печатается."""
+    env = (os.environ.get("MANGA_PIPELINE_TOKEN") or "").strip()
+    if env:
+        return env
+    for path in token_paths():
+        try:
+            if not path.is_file():
+                continue
+            for line in path.read_text(encoding="utf-8-sig").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    return line
+        except OSError:
+            continue
+    return ""
+
+
+def base_url() -> str:
+    return (os.environ.get("MANGA_PIPELINE_URL") or DEFAULT_BASE).rstrip("/")
+
+
+def token_configured() -> bool:
+    return bool(load_token())
+
+
+def preset_to_cloud(name: str, cfg: dict) -> tuple[str, dict | None]:
+    """Встроенный id уходит как есть. Свой пресет из config — samsung-laser + overrides шагов."""
+    if name in pipeline.BUILTIN_IDS:
+        return name, None
+    preset = pipeline.get_preset(cfg, name)
+    overrides: dict = {"split_spreads": bool(preset.get("split_spreads", True))}
+    for step in preset.get("steps") or []:
+        sid = step.get("id")
+        if not sid:
+            continue
+        params = {}
+        for key, value in (step.get("params") or {}).items():
+            if key in ("exe", "models"):
+                continue  # пути ncnn на этом ПК; в облаке свой torch
+            if value is None or value == "":
+                continue
+            params[key] = value
+        overrides[sid] = {"on": bool(step.get("on")), **params}
+    return "samsung-laser", overrides
+
+
+def cloud_filename(name: str) -> str:
+    """Имя файла так же, как safe_name на сервисе: суффикс из списка, без каталога."""
+    base = Path(str(name).split("?", 1)[0].split("#", 1)[0]).name or "page.png"
+    if base in {".", ".."}:
+        base = "page.png"
+    if Path(base).suffix.lower() not in ALLOWED_SUFFIX:
+        stem = Path(base).stem or "page"
+        base = stem + ".png"
+    return base
+
+
+def _urls_of(value) -> list[str]:
+    if isinstance(value, str):
+        raw = [value]
+    elif isinstance(value, dict):
+        raw = []
+        if isinstance(value.get("url"), str):
+            raw.append(value["url"])
+        for item in value.get("fallback_urls") or []:
+            if isinstance(item, str):
+                raw.append(item)
+    elif isinstance(value, list):
+        raw = [item for item in value if isinstance(item, str)]
+    else:
+        return []
+    return [u for u in raw if u.lower().startswith(("http://", "https://"))]
+
+
+def _accept(idx: dict, key, value) -> None:
+    urls = _urls_of(value)
+    if key and urls and str(key) not in idx:
+        idx[str(key)] = urls
+
+
+def _absorb_url_obj(idx: dict, obj) -> None:
+    if isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, dict):
+                _accept(idx, item.get("file") or item.get("name"), item)
+                if item.get("index") not in (None, ""):
+                    try:
+                        _accept(idx, f"{int(item['index']):03d}", item)
+                    except (TypeError, ValueError):
+                        pass
+        return
+    if not isinstance(obj, dict):
+        return
+    if isinstance(obj.get("page_urls"), (dict, list)):
+        _absorb_url_obj(idx, obj["page_urls"])
+    pages = obj.get("pages")
+    if isinstance(pages, list):
+        _absorb_url_obj(idx, pages)
+    for key, value in obj.items():
+        if key in _SOURCE_META:
+            continue
+        _accept(idx, key, value)
+
+
+def _read_json(path: Path):
+    try:
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def load_url_index(folder: Path) -> dict:
+    """Имя или номер страницы → список http(s) URL. Пусто, если парсер ссылки не сохранил."""
+    idx: dict = {}
+    _absorb_url_obj(idx, _read_json(Path(folder) / ".source.json"))
+    _absorb_url_obj(idx, _read_json(Path(folder) / ".page_urls.json"))
+    return idx
+
+
+def urls_for_page(src: Path, memo: dict | None = None) -> list[str]:
+    folder = Path(src).parent
+    key = str(folder)
+    if memo is not None and key in memo:
+        idx = memo[key]
+    else:
+        idx = load_url_index(folder)
+        if memo is not None:
+            memo[key] = idx
+    name = Path(src).name
+    if name in idx:
+        return list(idx[name])
+    hits = [v for k, v in idx.items() if Path(str(k)).stem == Path(name).stem]
+    if len(hits) == 1:
+        return list(hits[0])
+    return []
+
+
+def default_http(method: str, url: str, headers: dict | None, data: bytes | None, timeout: float) -> tuple[int, bytes]:
+    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read()
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read()
+        except OSError:
+            body = b""
+        return int(exc.code), body
+
+
+def _encode_multipart(fields: dict, files: list[tuple[str, str, bytes]]) -> tuple[bytes, str]:
+    boundary = "----mangaparser" + uuid.uuid4().hex
+    chunks: list[bytes] = []
+    for key, value in fields.items():
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode("utf-8")
+        )
+    for field, filename, payload in files:
+        safe = filename.replace('"', "")
+        head = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{safe}\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n"
+        )
+        chunks.append(head.encode("utf-8"))
+        chunks.append(payload)
+        chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), boundary
+
+
+def _detail(raw: bytes) -> str:
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text:
+        return ""
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return text[:400]
+    detail = obj.get("detail") if isinstance(obj, dict) else None
+    if isinstance(detail, list):
+        detail = "; ".join(str(x) for x in detail[:4])
+    if detail:
+        return str(detail)[:400]
+    if isinstance(obj, dict) and obj.get("error"):
+        return str(obj.get("error"))[:400]
+    return text[:400]
+
+
+class CloudClient:
+    def __init__(self, *, base: str, token: str, http: Callable, log=None, sleep=None, timeout: float = 3 * 3600):
+        self.base = base.rstrip("/")
+        self.token = token
+        self.http = http
+        self.log = log
+        self.sleep = sleep or time.sleep
+        self.timeout = timeout
+
+    def say(self, message: str) -> None:
+        if self.log:
+            self.log(redact(message, self.token))
+
+    def _request(self, method: str, path: str, *, data: bytes | None = None, headers: dict | None = None,
+                 timeout: float = 120, auth: bool = True) -> tuple[int, bytes]:
+        hdr = {"User-Agent": "mangaparser-panel", "Accept": "*/*"}
+        if auth:
+            hdr["Authorization"] = "Bearer " + self.token
+        if headers:
+            hdr.update(headers)
+        try:
+            return self.http(method, self.base + path, hdr, data, timeout)
+        except CloudPipelineError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = redact(getattr(exc, "reason", None) or exc, self.token)
+            raise cloud_fail(f"Облако manga-pipeline-api не ответило ({reason}).") from None
+
+    def _json(self, status: int, raw: bytes, ok: tuple[int, ...]) -> dict:
+        if status not in ok:
+            detail = redact(_detail(raw), self.token)
+            if status == 401:
+                raise cloud_fail("Облако не приняло токен (401). Проверьте MANGA_PIPELINE_TOKEN или файл в профиле пользователя.")
+            if status == 413:
+                raise cloud_fail("Облако отказало: файл больше 80 МиБ или архив слишком большой.")
+            raise cloud_fail(f"Облако ответило {status}" + (f": {detail}" if detail else "") + ".")
+        if not raw:
+            return {}
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except ValueError as exc:
+            raise cloud_fail("Облако вернуло не JSON.") from exc
+        return obj if isinstance(obj, dict) else {}
+
+    def health(self) -> dict:
+        status, raw = self._request("GET", "/health", timeout=180, auth=False)
+        return self._json(status, raw, (200,))
+
+    def create_job(self, *, preset: str, overrides: dict | None, title: str,
+                   files: list[tuple[str, bytes]] | None = None, urls: list[str] | None = None) -> dict:
+        files = files or []
+        urls = urls or []
+        if not files and not urls:
+            raise cloud_fail("Нет страниц для облака.")
+        payload_size = sum(len(b) for _n, b in files)
+        timeout = min(1800, max(120, 60 + payload_size // (256 * 1024)))
+        if files:
+            fields = {"preset": preset, "title": title}
+            if overrides:
+                fields["overrides"] = json.dumps(overrides, ensure_ascii=False)
+            if urls:
+                fields["urls"] = json.dumps(urls, ensure_ascii=False)
+            body, boundary = _encode_multipart(fields, [("files", name, data) for name, data in files])
+            status, raw = self._request(
+                "POST", "/v1/jobs", data=body,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                timeout=timeout,
+            )
+        else:
+            obj = {"preset": preset, "title": title, "urls": urls}
+            if overrides:
+                obj["overrides"] = overrides
+            data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            status, raw = self._request(
+                "POST", "/v1/jobs", data=data,
+                headers={"Content-Type": "application/json; charset=utf-8"},
+                timeout=timeout,
+            )
+        created = self._json(status, raw, (200, 202))
+        if not created.get("job_id"):
+            raise cloud_fail("Облако не вернуло номер задачи.")
+        return created
+
+    def job(self, job_id: str) -> dict:
+        status, raw = self._request("GET", f"/v1/jobs/{job_id}", timeout=60)
+        return self._json(status, raw, (200,))
+
+    def get_bytes(self, path: str, *, timeout: float = 300) -> bytes | None:
+        status, raw = self._request("GET", path, timeout=timeout)
+        if status == 404:
+            return None
+        if status != 200:
+            detail = redact(_detail(raw), self.token)
+            raise cloud_fail(f"Не удалось скачать результат облака ({status}" + (f": {detail}" if detail else "") + ").")
+        return raw
+
+    def wait(self, job_id: str, *, progress=None, cancelled=None, total: int = 0) -> dict:
+        delay = 2.0
+        started = time.time()
+        last = ""
+        while True:
+            if cancelled and cancelled():
+                raise RuntimeError("отменено")
+            snap = self.job(job_id)
+            status = str(snap.get("status") or "")
+            done = int(snap.get("sources_done") or 0)
+            whole = int(snap.get("total") or snap.get("expected_min") or total or 0)
+            if progress:
+                try:
+                    progress(done, whole or total or 1)
+                except Exception:
+                    pass
+            if status != last:
+                self.say(f"  облако {job_id[:8]}: {status or '…'}" + (f", готово исходников {done}/{whole}" if whole else ""))
+                last = status
+            if status == "done":
+                return snap
+            finals = int(snap.get("finals_ready") or 0)
+            if status == "failed":
+                if finals > 0:
+                    self.say("  облако не собрало PDF, итоги страниц скачиваю — раскладку сделает панель")
+                    return snap
+                return snap
+            if time.time() - started > self.timeout:
+                mins = max(1, int(self.timeout // 60))
+                raise cloud_fail(
+                    f"Облако не успело закончить за {mins} мин (после простоя контейнер стартует несколько минут)."
+                )
+            self.sleep(delay)
+            delay = min(8.0, delay + 1.0)
+
+
+def _index_hit(cache, src: Path, preset_name: str, cfg: dict, chapter: str, page_key: str):
+    preset = pipeline.get_preset(cfg, preset_name)
+    src_hash = pipeline.src_sha1(cache, src)
+    steps_fp = pipeline.page_steps_fp(preset, cfg, bool(preset.get("split_spreads", True)))
+    got = cache.read_index(pipeline.index_key(src_hash, steps_fp))
+    if not got:
+        return None
+    out = []
+    for rec in got:
+        item = dict(rec)
+        item.update(
+            src=str(src), page_key=page_key, chapter=chapter, preset=preset_name,
+            cache={"final": "hit", "index": "hit", "upscale": (item.get("cache") or {}).get("upscale") or "hit"},
+            timings={},
+        )
+        out.append(item)
+    return out
+
+
+def _finish_records(cache, src: Path, *, preset_name: str, cfg: dict, chapter: str, page_key: str,
+                    halves: list[tuple[str, bytes]], from_scratch: bool, remote_stem: str, job_id: str) -> list[dict]:
+    preset = pipeline.get_preset(cfg, preset_name)
+    src_hash = pipeline.src_sha1(cache, src)
+    steps_fp = pipeline.page_steps_fp(preset, cfg, bool(preset.get("split_spreads", True)))
+    try:
+        with Image.open(src) as im:
+            src_size = [int(im.size[0]), int(im.size[1])]
+    except OSError:
+        src_size = None
+    records = []
+    for side, payload in halves:
+        if not payload or not payload.startswith(b"\x89PNG"):
+            raise cloud_fail(f"Облако отдало не PNG для {src.name}.")
+        with Image.open(io.BytesIO(payload)) as im:
+            im.load()
+            final_size = [int(im.size[0]), int(im.size[1])]
+            blob_key = pipeline.sha1_bytes(b"cloud|" + payload)
+            path = cache.write_blob("final", blob_key, im, overwrite=from_scratch)
+        page_id = src.stem + (f"_{side}" if side else "")
+        rec = {
+            "src": str(src),
+            "src_hash": src_hash,
+            "page_key": page_key,
+            "page_id": page_id,
+            "chapter": chapter,
+            "preset": preset_name,
+            "side": side or None,
+            "src_size": src_size,
+            "final_path": str(path),
+            "final_hash": blob_key,
+            "final_size": final_size,
+            "final_mode": "L",
+            "cache": {"upscale": "cloud", "final": "cloud", "index": "miss"},
+            "timings": {},
+            "engine": {"backend": "cloud"},
+            "cloud": {"job_id": job_id, "remote_stem": remote_stem},
+        }
+        man = cache.page_manifest_path(chapter, page_id + "__" + preset_name)
+        man.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        rec["manifest"] = str(man)
+        records.append(rec)
+    cache.write_index(pipeline.index_key(src_hash, steps_fp), records, src_hash=src_hash, steps_fp=steps_fp,
+                      preset=preset_name, backend="cloud")
+    return records
+
+
+def _download_halves(client: CloudClient, job_id: str, stem: str) -> list[tuple[str, bytes]]:
+    single = client.get_bytes(f"/v1/jobs/{job_id}/finals/{stem}.png")
+    if single and single.startswith(b"\x89PNG"):
+        return [("", single)]
+    left = client.get_bytes(f"/v1/jobs/{job_id}/finals/{stem}_L.png")
+    right = client.get_bytes(f"/v1/jobs/{job_id}/finals/{stem}_R.png")
+    halves = []
+    if left and left.startswith(b"\x89PNG"):
+        halves.append(("L", left))
+    if right and right.startswith(b"\x89PNG"):
+        halves.append(("R", right))
+    if not halves:
+        raise cloud_fail(f"Облако не отдало итог страницы {stem}.")
+    return halves
+
+
+def _save_chapter_pdf(cache, chapter: str, job_id: str, payload: bytes) -> str | None:
+    if not payload or not payload.startswith(b"%PDF"):
+        return None
+    dest_dir = cache.root / "cloud" / job_id
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / "chapter.pdf"
+    dest.write_bytes(payload)
+    note = dest_dir / "job.json"
+    note.write_text(json.dumps({"job_id": job_id, "chapter": chapter, "pdf": "chapter.pdf"}, ensure_ascii=False) + "\n",
+                    encoding="utf-8")
+    return str(dest)
+
+
+def _unique_name(name: str, used: set[str]) -> str:
+    if name not in used:
+        used.add(name)
+        return name
+    stem, suffix = Path(name).stem, Path(name).suffix
+    n = 2
+    while f"{stem}-{n}{suffix}" in used:
+        n += 1
+    name = f"{stem}-{n}{suffix}"
+    used.add(name)
+    return name
+
+
+def _plan_group(items: list[dict]) -> list[dict]:
+    """Решает, слать URL или файл. Одинаковые имена в одной задаче — все файлами, с уникальными именами."""
+    url_names = []
+    for item in items:
+        url = (item.get("urls") or [None])[0]
+        url_names.append(cloud_filename(url) if url else None)
+    from collections import Counter
+    counts = Counter(n for n in url_names if n)
+    collide = {n for n, c in counts.items() if c > 1}
+    used: set[str] = set()
+    planned = []
+    for item, uname in zip(items, url_names):
+        url = (item.get("urls") or [None])[0]
+        if url and uname and uname not in collide:
+            name = _unique_name(uname, used)
+            planned.append({**item, "send_url": url, "upload_name": name})
+        else:
+            name = _unique_name(cloud_filename(Path(item["src"]).name), used)
+            planned.append({**item, "send_url": None, "upload_name": name})
+    return planned
+
+
+def _submit_and_store(client: CloudClient, cache, plans: list[dict], *, cfg: dict, chapter: str,
+                      from_scratch: bool, progress, cancelled, done_base: int, total: int) -> tuple[dict[int, list], int]:
+    file_plans = [p for p in plans if not p.get("send_url")]
+    url_plans = [p for p in plans if p.get("send_url")]
+    payloads = []
+    for plan in file_plans:
+        src = Path(plan["src"])
+        size = src.stat().st_size
+        if size > MAX_UPLOAD:
+            raise cloud_fail(f"Файл {src.name} больше 80 МиБ — облако его не примет.")
+        payloads.append((plan["upload_name"], src.read_bytes()))  # JPEG/PNG как есть, без перекодирования
+    preset = plans[0]["cloud_preset"]
+    overrides = plans[0]["overrides"]
+    via = []
+    if file_plans:
+        via.append(f"файлами {len(file_plans)}")
+    if url_plans:
+        via.append(f"ссылками {len(url_plans)}")
+    client.say(f"  облако: пресет {preset}, " + ", ".join(via))
+    created = client.create_job(
+        preset=preset, overrides=overrides, title=chapter, files=payloads,
+        urls=[p["send_url"] for p in url_plans],
+    )
+    job_id = str(created["job_id"])
+
+    def on_page(done, _whole):
+        if progress:
+            progress("cloud", min(total, done_base + int(done)), total)
+
+    send_plans = file_plans + url_plans
+    snap = client.wait(job_id, progress=on_page, cancelled=cancelled, total=len(send_plans))
+    status = str(snap.get("status") or "")
+    finals = int(snap.get("finals_ready") or 0)
+    if status == "failed" and finals <= 0:
+        err = snap.get("assemble_error") or ""
+        errors = snap.get("errors") or []
+        if errors and isinstance(errors, list):
+            err = err or str((errors[0] or {}).get("error") or "")
+        raise cloud_fail("Облачная обработка не удалась" + (f" ({redact(str(err), client.token)[:240]})" if err else "."))
+    if status not in ("done", "failed"):
+        raise cloud_fail(f"Облако остановилось в состоянии «{status or 'неизвестно'}».")
+    stored: dict[int, list] = {}
+    for plan in send_plans:
+        if cancelled and cancelled():
+            raise RuntimeError("отменено")
+        stem = Path(plan["upload_name"]).stem
+        halves = _download_halves(client, job_id, stem)
+        recs = _finish_records(
+            cache, Path(plan["src"]), preset_name=plan["preset_name"], cfg=cfg, chapter=chapter,
+            page_key=plan["page_key"], halves=halves, from_scratch=from_scratch, remote_stem=stem, job_id=job_id,
+        )
+        stored[plan["index"]] = recs
+        client.say(f"  {Path(plan['src']).name}: из облака ({len(recs)} стр.)")
+    pdf = client.get_bytes(f"/v1/jobs/{job_id}/pdf", timeout=300)
+    if pdf:
+        saved = _save_chapter_pdf(cache, chapter, job_id, pdf)
+        if saved:
+            client.say(f"  PDF облака: {saved}")
+    return stored, len(send_plans)
+
+
+def run_cloud(files, *, chapter: str, preset: str | None = None, from_scratch: bool = False, log=None,
+              live_config: dict | None = None, progress=None, cancelled=None, skip_legacy: bool = False,
+              stage: str = "cloud", token=None, http=None, sleep=None, timeout: float | None = None,
+              base: str | None = None) -> list[dict]:
+    """Обработать страницы в облаке и вернуть записи кеша в том же виде, что process_files."""
+    cfg = pipeline.proc_cfg(live_config)
+    cache = pipeline.default_cache()
+    files = [Path(p) for p in files]
+    total = len(files)
+    memo: dict = {}
+    out_at: dict[int, list] = {}
+    pending = []
+    finished = 0
+    claimed: list[str] = []
+
+    def report(done: int) -> None:
+        if not progress:
+            return
+        try:
+            progress("cloud" if pending else stage, done, max(1, total))
+        except Exception:
+            pass
+
+    try:
+        for i, src in enumerate(files):
+            if cancelled and cancelled():
+                raise RuntimeError("отменено")
+            page_key = pipeline.page_key_of(chapter, src.name)
+            name = pipeline.page_preset_for(src, chapter, preset, cache)
+            if not name:
+                if skip_legacy:
+                    finished += 1
+                    continue
+                raise ValueError("пресет не выбран (режим «как сейчас» пайплайн не гоняет)")
+            if not from_scratch:
+                hit = _index_hit(cache, src, name, cfg, chapter, page_key)
+                if hit:
+                    out_at[i] = hit
+                    finished += 1
+                    if log:
+                        log(f"  {src.name}: из кеша обработки ({len(hit)} стр.)")
+                    continue
+            cloud_preset, overrides = preset_to_cloud(name, cfg)
+            pending.append({
+                "index": i,
+                "src": src,
+                "page_key": page_key,
+                "preset_name": name,
+                "cloud_preset": cloud_preset,
+                "overrides": overrides,
+                "urls": urls_for_page(src, memo),
+            })
+        report(finished)
+        kept = []
+        for item in pending:
+            src = Path(item["src"])
+            if not pipeline.try_claim(cache, chapter, src.name):
+                if from_scratch:
+                    if log:
+                        log(f"  {src.name}: уже считает другая машина, с нуля здесь не дублирую")
+                    continue
+                pipeline.wait_foreign_claim(cache, chapter, src.name, log=log, cancelled=cancelled)
+                if not pipeline.try_claim(cache, chapter, src.name):
+                    if log:
+                        log(f"  {src.name}: захват всё ещё у другой машины — пропускаю")
+                    continue
+            claimed.append(src.name)
+            kept.append(item)
+        pending = kept
+        if not pending:
+            return [rec for i in range(total) for rec in out_at.get(i, [])]
+
+        if token is None:
+            token = load_token()
+        if not token:
+            raise cloud_fail(
+                "Нет токена облака. Задайте переменную окружения MANGA_PIPELINE_TOKEN "
+                "или положите токен одной строкой в файл %USERPROFILE%\\.manga_pipeline_token (вне репозитория)."
+            )
+        client = CloudClient(
+            base=base or base_url(), token=token, http=http or default_http, log=log,
+            sleep=sleep, timeout=timeout if timeout is not None else float(os.environ.get("MANGA_PIPELINE_TIMEOUT") or 3 * 3600),
+        )
+        try:
+            info = client.health()
+        except CloudPipelineError:
+            raise
+        except Exception as exc:
+            raise cloud_fail(f"Облако manga-pipeline-api недоступно ({redact(exc, token)}).") from None
+        presets = info.get("presets") or []
+        unknown = sorted({p["cloud_preset"] for p in pending if presets and p["cloud_preset"] not in presets})
+        if unknown:
+            raise cloud_fail("В облаке нет пресета: " + ", ".join(unknown) + ".")
+
+        groups: dict[str, list] = {}
+        order: list[str] = []
+        for item in pending:
+            key = item["cloud_preset"] + "|" + pipeline.canonical(item["overrides"] or {})
+            if key not in groups:
+                order.append(key)
+                groups[key] = []
+            groups[key].append(item)
+
+        sent_done = finished
+        for key in order:
+            if cancelled and cancelled():
+                raise RuntimeError("отменено")
+            plans = _plan_group(groups[key])
+            use_urls = any(p.get("send_url") for p in plans)
+
+            def _store(current):
+                return _submit_and_store(
+                    client, cache, current, cfg=cfg, chapter=chapter, from_scratch=from_scratch,
+                    progress=progress, cancelled=cancelled, done_base=sent_done, total=max(1, total),
+                )
+
+            try:
+                stored, count = _store(plans)
+            except CloudPipelineError as exc:
+                text = str(exc)
+                # ссылки часто без Referer не качаются; файл с диска — запасной путь. 401/400 повтор не лечит.
+                if not use_urls or any(mark in text for mark in ("401", "токен", "токена", "ответило 4", "больше 80")):
+                    raise
+                client.say("  облако не скачало исходники по ссылкам, отправляю файлы")
+                for plan in plans:
+                    plan["urls"] = []
+                    plan["send_url"] = None
+                stored, count = _store(_plan_group(plans))
+            out_at.update(stored)
+            sent_done += count
+            report(min(total, sent_done))
+        return [rec for i in range(total) for rec in out_at.get(i, [])]
+    finally:
+        for name in claimed:
+            pipeline.release_claim(cache, chapter, name)
+        pipeline.src_memo_flush(cache)
