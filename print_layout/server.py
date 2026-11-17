@@ -147,7 +147,7 @@ BUSY_KINDS = ("run", "update", "build", "merge", "print", "rebuild", "upscale", 
 
 def busy_payload() -> dict:
     """Идёт ли сейчас скачивание/«Обновить»/сборка/раскладка/печать (для безопасного перезапуска сервера). t459: kind=layout тоже busy."""
-    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label")} |
+    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "backend")} |
             {"running_s": round(time.time() - j.get("started", time.time()))}
             for j in list(JOBS.values()) if j.get("state") == "running" and j.get("kind") in BUSY_KINDS]
     q = queue()
@@ -170,7 +170,7 @@ def progress_payload() -> dict:
             qjobs.add(t.get("job"))
             qt.append({k: v.get(k) for k in ("id", "kind", "title", "state", "state_label", "progress", "position",
                                              "not_before", "stopping")})
-    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "threads", "title", "lane")} |
+    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "threads", "title", "lane", "backend")} |
             {"running_s": round(time.time() - j.get("started", time.time())),
              "position": (PROC_WAIT.index(j["id"]) + 1) if j.get("id") in PROC_WAIT and j.get("stage") == "queued" else None}
             for j in list(JOBS.values()) if j.get("state") == "running" and j.get("id") not in qjobs]
@@ -2003,6 +2003,11 @@ def layout_api(body: dict) -> tuple[int, dict]:
         return 200, {"ok": True, "cached": False, "key": WORK_KEY, "job": jid, "force": force}
     jid, job = new_job("layout")
     job["title"] = ("Пересборка раскладки: " if force else "Раскладка: ") + nm
+    try:
+        from . import pipeline as _pipe_be
+        job["backend"] = _pipe_be.backend_name()
+    except Exception:
+        pass
     LAYOUT_JOBS[jk] = jid
 
     def _go():
@@ -3310,8 +3315,11 @@ def run_job(job, fn):
         except AuthRequired as e:
             job["result"] = {"ok": False, "error": "auth_required", "message": str(e), "auth": e.info()}
         except Exception as e:
-            traceback.print_exc()
-            job["result"] = {"ok": False, "error": "error", "message": f"{type(e).__name__}: {e}"}
+            if getattr(e, "offer_local", False):
+                job["result"] = {"ok": False, "error": "cloud", "message": str(e), "offer_local": True}
+            else:
+                traceback.print_exc()
+                job["result"] = {"ok": False, "error": "error", "message": f"{type(e).__name__}: {e}"}
         finally:
             with PROC_CV:
                 if job["id"] in PROC_WAIT:
@@ -4099,7 +4107,15 @@ def proc_status(names: list) -> dict:
             st = {"ok": False, "error": str(e), "total": 0, "done": 0, "state": "error"}
         j = proc_job_of(n)
         if j:
-            st["job"] = {k: j.get(k) for k in ("id", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "from_scratch")}
+            st["job"] = {k: j.get(k) for k in ("id", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "from_scratch", "backend")}
+        else:
+            jid = PROCESS_JOBS.get(n)
+            fin = JOBS.get(jid) if jid else None
+            res = (fin or {}).get("result") if fin and fin.get("state") != "running" else None
+            if isinstance(res, dict) and res.get("ok") is False:
+                st["error"] = res.get("message") or res.get("error")
+                st["offer_local"] = bool(res.get("offer_local"))
+                st["job_id"] = jid
         items[n] = st
     return {"ok": True, "active_preset": pipeline.active_preset(), "items": items}
 
@@ -4125,6 +4141,7 @@ def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -
         raise ValueError("Нечего обрабатывать: пресет конвейера не выбран (старый путь). Выберите пресет в «Постобработке страниц».")
     total = sum(len(p[2]) for p in plan)
     jid, job = new_job("process")
+    job["backend"] = pipeline.backend_name()
     label = plan[0][1] if len(plan) == 1 else f"{plan[0][1]} … ({len(plan)} гл.)"
     job.update(title=("Переобработка: " if from_scratch else "Обработка: ") + label, from_scratch=bool(from_scratch),
                total=total, nolock=True)  # nolock: долгий 4× не держит общий LOCK (как апскейл)
@@ -4173,7 +4190,13 @@ def pipeline_api(body: dict | None = None) -> dict:
         st["legacy_default"] = True  # по умолчанию старый путь, пока пресет не выбран явно
         return st
     if op == "settings":
-        return {**pipeline.save_active_preset(body.get("active_preset")), **pipeline.api_state()}
+        if "backend" in body:
+            pipeline.save_backend(body.get("backend"))
+        if "active_preset" in body or "backend" not in body:
+            saved = pipeline.save_active_preset(body.get("active_preset"))
+        else:
+            saved = {}
+        return {**saved, **pipeline.api_state()}
     if op == "page_preset":
         key = body.get("page_key") or ""
         if not key:
@@ -4230,10 +4253,15 @@ def pipeline_api(body: dict | None = None) -> dict:
                 raise ValueError(f"страницы не найдены: {names}")
         else:
             files = [p for p in allp if p.suffix.lower() in IMAGE_EXT]
-        recs = pipeline.process_files(
-            files, chapter=d.name, preset=body.get("preset"),
-            from_scratch=bool(body.get("from_scratch")),
-        )
+        try:
+            recs = pipeline.process_files(
+                files, chapter=d.name, preset=body.get("preset"),
+                from_scratch=bool(body.get("from_scratch")),
+            )
+        except Exception as exc:
+            if getattr(exc, "offer_local", False):
+                return {"ok": False, "error": str(exc), "message": str(exc), "offer_local": True}
+            raise
         result = {"ok": True, "chapter": d.name, "records": [
             {k: r.get(k) for k in ("page_id", "page_key", "preset", "side", "src", "final_path", "final_hash",
                                     "final_size", "cache", "timings", "tile", "need_upscale", "sheet_dpi")}

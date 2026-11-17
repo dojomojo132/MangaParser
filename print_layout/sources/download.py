@@ -74,6 +74,31 @@ def fetch_page(adapter: Adapter, meta: ChapterMeta, page: PageRef, retries: int 
     raise SourceError(f"стр. {page.index}: не скачалась после {retries} повторов ({last})")
 
 
+def save_page_urls(folder: Path, items: list[tuple[str, object]]) -> int:
+    """Ссылки парсера рядом с главой (.page_urls.json), чтобы облако могло скачать само.
+
+    В файл не пишутся заголовки и cookie. Пустой список ссылок стирает прежний файл.
+    """
+    out = {}
+    for name, page in items:
+        url = getattr(page, "url", "") or ""
+        if not str(url).lower().startswith(("http://", "https://")):
+            continue
+        rec = {"url": url}
+        fb = [u for u in (getattr(page, "fallback_urls", None) or [])
+              if str(u).lower().startswith(("http://", "https://"))]
+        if fb:
+            rec["fallback_urls"] = fb
+        out[str(name)] = rec
+    dest = Path(folder) / ".page_urls.json"
+    if not out:
+        if dest.is_file():
+            dest.unlink()
+        return 0
+    dest.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    return len(out)
+
+
 def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print, progress=None) -> dict:
     folder = Path(root) / meta.folder
     pages = None
@@ -94,6 +119,7 @@ def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print,
         raise SourceError(f"{meta.site}: не удалось получить список страниц: {e}") from None
     folder.mkdir(parents=True, exist_ok=True)
     got = skipped = 0
+    named: list[tuple[str, object]] = []
     total = len(pages)
     for page in pages:
         if progress:
@@ -101,6 +127,7 @@ def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print,
         ex = existing_page(folder, page.index)
         if ex is not None and (not page.size or ex.stat().st_size == page.size):
             skipped += 1
+            named.append((ex.name, page))
             continue
         if ex is None and existing_page(folder / "_deleted", page.index) is not None:
             skipped += 1  # t321: страницу удалили из главы кнопкой «Удалить» (файл лежит в _deleted/) - не скачиваем заново
@@ -117,9 +144,14 @@ def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print,
         part.write_bytes(data)
         part.replace(target)  # перезапись своего недокачанного/битого файла
         got += 1
+        named.append((target.name, page))
         log(f"  {page.index:03d}.{ext}  {len(data) // 1024} КБ  ({page.index}/{total})")
     if progress:
         progress("download", total, total)
+    try:
+        save_page_urls(folder, named)
+    except OSError as e:
+        log(f"  ссылки страниц не записаны: {e}")
     info = {"site": meta.site, "url": meta.url, "title": meta.title, "folder": meta.folder, "pages": total,
             "downloaded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "series": meta.series, "volume": meta.volume, "chapter": meta.number, "kind": meta.kind,
