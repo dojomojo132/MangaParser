@@ -9,7 +9,9 @@ downloads_up/pipeline. Ничего не качает, листы не соби�
     python -m print_layout.worker --input \\\\MAIN\\downloads --cache \\\\MAIN\\downloads_up\\pipeline --chapter vetrolom-17-142
 
 При локальном апскейле на этой машине должен быть realesrgan-ncnn-vulkan.
-Если в настройках выбран облачный способ, нужен пакет modal и токен Modal, не exe.
+upscale.backend=cloud — только шаг 4× через manga-upscale-api (пакет modal и токен Modal).
+pipeline.backend=cloud — весь конвейер страницы через manga-pipeline-api по HTTP
+(MANGA_PIPELINE_TOKEN или %USERPROFILE%\\.manga_pipeline_token), без modal и без exe.
 Пресет тот же (--preset или pipeline.active_preset в местном config.json).
 """
 from __future__ import annotations

@@ -107,6 +107,10 @@ def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print,
         got, skipped = _download_pages_parallel(adapter, meta, pages, folder, total, log, progress)
         if progress:
             progress("download", total, total)
+        try:
+            save_page_urls(folder, pages)
+        except OSError as e:
+            log(f"  ссылки страниц не записаны: {e}")
         _write_source(folder, meta, total)
         return {"folder": str(folder), "pages": total, "downloaded": got, "skipped": skipped, "offline": False}
     for page in pages:
@@ -134,8 +138,40 @@ def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print,
         log(f"  {page.index:03d}.{ext}  {len(data) // 1024} КБ  ({page.index}/{total})")
     if progress:
         progress("download", total, total)
+    try:
+        save_page_urls(folder, pages)
+    except OSError as e:
+        log(f"  ссылки страниц не записаны: {e}")
     _write_source(folder, meta, total)
     return {"folder": str(folder), "pages": total, "downloaded": got, "skipped": skipped, "offline": False}
+
+
+def save_page_urls(folder: Path, pages) -> int:
+    """Ссылки парсера в .page_urls.json, чтобы облачный конвейер мог скачать страницу сам.
+
+    Заголовки и cookie не пишутся. Страницы без http(s)-ссылки или уже удалённые пропускаются.
+    """
+    out = {}
+    for page in pages or []:
+        url = getattr(page, "url", "") or ""
+        if not str(url).lower().startswith(("http://", "https://")):
+            continue
+        ex = existing_page(Path(folder), getattr(page, "index", 0))
+        if ex is None:
+            continue
+        rec = {"url": url}
+        fb = [u for u in (getattr(page, "fallback_urls", None) or [])
+              if str(u).lower().startswith(("http://", "https://"))]
+        if fb:
+            rec["fallback_urls"] = fb
+        out[ex.name] = rec
+    dest = Path(folder) / ".page_urls.json"
+    if not out:
+        if dest.is_file():
+            dest.unlink()
+        return 0
+    dest.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    return len(out)
 
 
 def _write_source(folder: Path, meta: ChapterMeta, total: int) -> None:
