@@ -2921,8 +2921,91 @@ def descreen_gate_checks():
         pipeline.active_preset, pipeline.get_preset = real_active, real_get
 
 
+def cloud_backend_checks():
+    """pipeline.backend: дома по умолчанию, облако без сети предлагает считать дома, стадия видна в /api/busy."""
+    print("== облачный конвейер (без сети)")
+    import os
+    from PIL import Image
+    from print_layout import cloud_pipeline, pipeline, server
+
+    ok(pipeline.backend_name({}) == "local", "backend по умолчанию дома (local)")
+    ok(pipeline.backend_name({"pipeline": {"backend": "cloud"}}) == "cloud", "pipeline.backend cloud")
+    ok(pipeline.backend_name({"upscale": {"backend": "cloud"}}) == "local",
+       "upscale.backend не переключает конвейер")
+    html = (PKG / "static" / "index.html").read_text(encoding="utf-8")
+    ok('id="pipeBackend"' in html and ">дома<" in html and ">в облаке<" in html
+       and "function savePipeBackend" in html and 'id="upBackend"' in html,
+       "UI: «Где обрабатывать» отдельно от «Где считать»")
+    tmp = Path(tempfile.mkdtemp(prefix="mp_cloud_"))
+    cfgp = tmp / "config.json"
+    cfgp.write_text(json.dumps({
+        "bot_webhook_url": "http://example.invalid/hook",
+        "upscale": {"backend": "local", "model": "realesr-animevideov3-x4"},
+        "pipeline": {"active_preset": "samsung-laser"},
+    }, ensure_ascii=False), encoding="utf-8")
+    old_cfg = pipeline.CFG_PATH
+    old_cache = os.environ.get("MANGAPARSER_PIPELINE_CACHE")
+    old_http = cloud_pipeline.default_http
+    old_tok = cloud_pipeline.load_token
+    pipeline.CFG_PATH = cfgp
+    os.environ["MANGAPARSER_PIPELINE_CACHE"] = str(tmp / "cache")
+
+    def boom(*_a, **_k):
+        raise AssertionError("smoke не должен ходить в сеть")
+
+    try:
+        st = pipeline.api_state()
+        ok(st.get("backend") == "local" and set(st.get("cloud") or {}) <= {"configured", "base"},
+           "без ключа конвейер дома, токен в ответ не попадает")
+        pipeline.save_backend("cloud")
+        data = json.loads(cfgp.read_text(encoding="utf-8"))
+        ok(data["pipeline"]["backend"] == "cloud" and data["upscale"]["backend"] == "local"
+           and data.get("bot_webhook_url", "").startswith("http://example"),
+           "pipeline.backend=cloud, upscale.backend не задет")
+        pipeline.save_active_preset("gray-600")
+        data = json.loads(cfgp.read_text(encoding="utf-8"))
+        ok(data["pipeline"]["backend"] == "cloud" and data["pipeline"]["active_preset"] == "gray-600",
+           "смена пресета не сбрасывает место обработки")
+        pipeline.save_backend("local")
+        ok(json.loads(cfgp.read_text(encoding="utf-8"))["pipeline"]["backend"] == "local", "обратно дома")
+        cloud_pipeline.default_http = boom
+        cloud_pipeline.load_token = lambda: ""
+        ch = tmp / "ch"
+        ch.mkdir()
+        Image.new("RGB", (8, 8), (20, 20, 20)).save(ch / "001.png")
+        try:
+            pipeline.process_files(
+                [ch / "001.png"], chapter="ch", preset="off",
+                live_config={"pipeline": {"backend": "cloud", "active_preset": "off", "presets": pipeline.builtin_presets()}},
+            )
+            ok(False, "без токена облако должно отказаться")
+        except cloud_pipeline.CloudPipelineError as e:
+            ok(bool(e.offer_local) and "дома" in str(e) and "MANGA_PIPELINE_TOKEN" in str(e),
+               "нет токена: предложение посчитать дома")
+        jid = "cloudbusy"
+        server.JOBS[jid] = {"id": jid, "kind": "process", "state": "running", "stage": "cloud", "done": 2, "total": 5,
+                            "backend": "cloud", "started": time.time(), "ch_i": 1, "ch_n": 1, "ch_label": "ch"}
+        try:
+            bz = server.busy_payload()
+            job = next(j for j in bz["jobs"] if j.get("id") == jid)
+            ok(bz.get("busy") is True and job.get("stage") == "cloud" and job.get("backend") == "cloud"
+               and job.get("done") == 2 and job.get("total") == 5 and job.get("kind") == "process",
+               "/api/busy показывает стадию cloud и прогресс по страницам")
+        finally:
+            server.JOBS.pop(jid, None)
+    finally:
+        pipeline.CFG_PATH = old_cfg
+        cloud_pipeline.default_http = old_http
+        cloud_pipeline.load_token = old_tok
+        if old_cache is None:
+            os.environ.pop("MANGAPARSER_PIPELINE_CACHE", None)
+        else:
+            os.environ["MANGAPARSER_PIPELINE_CACHE"] = old_cache
+
+
 def main():
     static_checks()
+    cloud_backend_checks()
     descreen_gate_checks()
     force_layout_checks()
     tmp = Path(tempfile.mkdtemp(prefix="mp_smoke_"))
