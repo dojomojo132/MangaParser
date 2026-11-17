@@ -31,10 +31,12 @@ DEFAULTS = {
     "factor": 1.5,       # потолок масштаба для up15 (движок делает x2, потом Lanczos до min(factor, порог dpi))
     "max_width": 1600,   # устарело (t413): порог пропуска — min_dpi на листе; поле читается, но не используется
     "min_dpi": 400,      # апскейл, если фактический dpi страницы на листе ниже этого (развороты тоже)
-    "tile": 0,           # -t для realesrgan-ncnn-vulkan; 0 = авто под ~6 ГБ VRAM (GTX 1060)
+    "tile": 0,           # -t для realesrgan-ncnn-vulkan; 0 = авто под ~6 ГБ VRAM (GTX 1060). В облаке 0 = тайл сервера
     "quality": 95,       # JPEG/WEBP
     "chunk": 8,          # страниц за один запуск движка (модель грузится заново на каждый запуск)
     "autosplit": 0,      # t353: 1 = после обработки автоматически делить широкие страницы (разворота); 0 = выключено (по умолчанию)
+    "backend": "local",  # local — ncnn на этой машине; cloud — Modal L4 (manga-upscale-api), локальный exe не вызывается
+    "cloud_model": "MangaJaNai-2x",  # модель облака; локальное поле model при переключении не затирается
 }
 NATIVE_SCALE = 2
 MODES = ("off", "up15", "up2f", "fin")
@@ -53,6 +55,9 @@ SHARPS = {"off": None,
 DEF_TONE, DEF_SHARP = "soft", "soft"
 _IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".avif")
 _LK = threading.RLock()
+# Один процесс realesrgan на видеокарту. Вторая сборка может идти на процессоре,
+# но второй запуск движка ждёт, пока этот не закончится.
+ENGINE_LOCK = threading.Lock()
 _CFG_CACHE: dict = {}
 _ST_CACHE: dict = {}
 
@@ -111,6 +116,8 @@ def cfg() -> dict:
     except (TypeError, ValueError):
         c["factor"] = DEFAULTS["factor"]
     c["autosplit"] = 1 if str(c.get("autosplit")).strip().lower() in ("1", "true", "on", "yes") else 0
+    c["backend"] = "cloud" if str(c.get("backend") or "local").strip().lower() in ("cloud", "modal") else "local"
+    c["cloud_model"] = str(c.get("cloud_model") or "MangaJaNai-2x").strip() or "MangaJaNai-2x"
     for k, lo, hi in (("max_width", 100, 20000), ("quality", 50, 100), ("chunk", 1, 64),
                       ("min_dpi", 72, 600), ("tile", 0, 1024)):
         try:
@@ -137,6 +144,21 @@ def save_settings(values: dict) -> dict:
             if not v:
                 cur.pop(k, None)
                 continue
+        elif k == "backend":
+            v = str(v).strip().lower()
+            if v in ("cloud", "modal"):
+                v = "cloud"
+            elif v in ("local", "ncnn"):
+                v = "local"
+            else:
+                raise ValueError("Способ апскейла: local (эта машина) или cloud (Modal)")
+        elif k == "cloud_model":
+            v = str(v).strip()
+            if not v:
+                cur.pop(k, None)
+                continue
+            from .cloud_upscale import canonical_model
+            v, _scale = canonical_model(v)
         elif k == "autosplit":
             v = 1 if (v is True or str(v).strip().lower() in ("1", "true", "on", "yes")) else 0
         elif k == "factor":
@@ -191,22 +213,50 @@ def finish_sig(tone: str, sharp: str) -> str:
     return json.dumps([TONES[norm_tone(tone)], SHARPS[norm_sharp(sharp)]], sort_keys=True)
 
 
+def backend_of(c: dict | None = None) -> str:
+    """local — ncnn на этой машине; cloud — Modal. Пустое и неизвестное значение = local."""
+    c = c or {}
+    return "cloud" if str(c.get("backend") or "local").strip().lower() in ("cloud", "modal") else "local"
+
+
+def _cloud_identity(c: dict) -> tuple[str, int]:
+    from .cloud_upscale import canonical_model
+    return canonical_model(c.get("cloud_model") or "MangaJaNai-2x")
+
+
 def cfg_fp(c: dict | None = None, mode: str = "up15", tone: str = DEF_TONE, sharp: str = DEF_SHARP) -> str:
-    """Отпечаток настроек варианта. t413: вместо max_width — min_dpi (старый кеш с пропуском по ширине сбрасывается)."""
+    """Отпечаток настроек варианта. t413: вместо max_width — min_dpi (старый кеш с пропуском по ширине сбрасывается).
+
+    Локальный отпечаток не меняется от появления поля backend. Облако — отдельная строка,
+    чтобы кеш ncnn не подставился вместо L4 и наоборот.
+    """
     c = c or cfg()
     md = int(c.get("min_dpi") or DEFAULTS["min_dpi"])
-    if mode == "up2f":
-        s = f"{c['model']}|2.0|{md}|{c['quality']}|{NATIVE_SCALE}|up2f|{finish_sig(tone, sharp)}"
-    elif mode == "fin":
+    if mode == "fin":
         s = f"fin|{c['quality']}|{finish_sig(tone, sharp)}"
+    elif backend_of(c) == "cloud":
+        name, scale = _cloud_identity(c)
+        if mode == "up2f":
+            s = f"cloud|{name}|{scale}|2.0|{md}|{c['quality']}|up2f|{finish_sig(tone, sharp)}"
+        else:
+            s = f"cloud|{name}|{scale}|{c['factor']}|{md}|{c['quality']}"
+    elif mode == "up2f":
+        s = f"{c['model']}|2.0|{md}|{c['quality']}|{NATIVE_SCALE}|up2f|{finish_sig(tone, sharp)}"
     else:
         s = f"{c['model']}|{c['factor']}|{md}|{c['quality']}|{NATIVE_SCALE}"
     return hashlib.sha1(s.encode("utf-8")).hexdigest()[:8]
 
 
 def engine_problem(c: dict | None = None) -> str | None:
-    """None - движок на месте; иначе текст, что не найдено."""
+    """None - движок на месте; иначе текст, что не найдено. Облако не требует локальный exe."""
     c = c or cfg()
+    if backend_of(c) == "cloud":
+        from .cloud_upscale import cloud_problem
+        try:
+            _cloud_identity(c)
+        except ValueError as e:
+            return str(e)
+        return cloud_problem()
     if not Path(c["exe"]).is_file():
         return f"не найден движок: {c['exe']}"
     m = Path(c["models"])
@@ -637,12 +687,18 @@ def catchup_names(statuses, running=(), already=()) -> list:
 def page_hash(p: Path, c: dict, mode: str = "up15", tone: str = DEF_TONE, sharp: str = DEF_SHARP) -> str:
     h = hashlib.sha1()
     md = int(c.get("min_dpi") or DEFAULTS["min_dpi"])
-    if mode == "up15":
-        h.update(f"{c['model']}|{c['factor']}|{md}|{c['quality']}|{NATIVE_SCALE}|".encode("utf-8"))
-    elif mode == "up2f":
-        h.update(f"{c['model']}|2.0|{md}|{c['quality']}|{NATIVE_SCALE}|up2f|{finish_sig(tone, sharp)}|".encode("utf-8"))
-    else:
+    if mode == "fin":
         h.update(f"fin|{c['quality']}|{finish_sig(tone, sharp)}|".encode("utf-8"))
+    elif backend_of(c) == "cloud":
+        name, scale = _cloud_identity(c)
+        if mode == "up2f":
+            h.update(f"cloud|{name}|{scale}|2.0|{md}|{c['quality']}|up2f|{finish_sig(tone, sharp)}|".encode("utf-8"))
+        else:
+            h.update(f"cloud|{name}|{scale}|{c['factor']}|{md}|{c['quality']}|".encode("utf-8"))
+    elif mode == "up15":
+        h.update(f"{c['model']}|{c['factor']}|{md}|{c['quality']}|{NATIVE_SCALE}|".encode("utf-8"))
+    else:
+        h.update(f"{c['model']}|2.0|{md}|{c['quality']}|{NATIVE_SCALE}|up2f|{finish_sig(tone, sharp)}|".encode("utf-8"))
     with open(p, "rb") as f:
         for blk in iter(lambda: f.read(1 << 20), b""):
             h.update(blk)
@@ -679,6 +735,30 @@ def _run_engine(c: dict, src: Path, dst: Path, log, cancelled, on_count, tile: i
     if engine_fn is not None:
         engine_fn(c, src, dst, log, cancelled, on_count, tile)
         return
+    if backend_of(c) == "cloud":
+        _run_engine_cloud(c, src, dst, log, cancelled, on_count)
+        return
+    with ENGINE_LOCK:
+        _run_engine_locked(c, src, dst, log, cancelled, on_count, tile)
+
+
+def _run_engine_cloud(c: dict, src: Path, dst: Path, log, cancelled, on_count) -> None:
+    """Папка временных PNG → starmap на L4. Тайл ncnn (авто 200/400) в облако не передаём."""
+    from .cloud_upscale import upscale_directory
+    name, scale = _cloud_identity(c)
+    try:
+        raw = int(c.get("tile") or 0)
+    except (TypeError, ValueError):
+        raw = 0
+    tile = raw if raw > 0 else None
+    log(f"облако {name} ×{scale}" + (f", tile={tile}" if tile else ", tile сервера"))
+    info = upscale_directory(src, dst, name, tile=tile, log=log, cancelled=cancelled,
+                             on_count=on_count, caller=c.get("_cloud_fn"))
+    if info["ok"] == 0 and info["failed"]:
+        raise RuntimeError("облачный апскейл: " + "; ".join(info["errors"]))
+
+
+def _run_engine_locked(c: dict, src: Path, dst: Path, log, cancelled, on_count, tile: int = 0) -> None:
     cmd = [c["exe"], "-i", str(src), "-o", str(dst), "-n", c["model"], "-s", str(NATIVE_SCALE),
            "-m", c["models"], "-f", "png"]
     if tile and int(tile) > 0:
@@ -899,7 +979,7 @@ def process_chapter(src_dir, on_progress=None, log=None, cancelled=lambda: False
     with _LK:
         st = _copy(load_state(d.name))
         v = {"done": res["errors"] == 0, "cfg_fp": fp, "mode": mode, "tone": tone, "sharp": sharp,
-             "model": c["model"] if engine_mode else None,
+             "model": (_cloud_identity(c)[0] if backend_of(c) == "cloud" else c["model"]) if engine_mode else None,
              "factor": (c["factor"] if mode == "up15" else (2.0 if mode == "up2f" else 1.0)),
              "min_dpi": c.get("min_dpi"), "max_width": c.get("max_width"),
              "pages": new, "errors": res["errors"],

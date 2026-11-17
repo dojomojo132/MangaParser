@@ -34,4 +34,5 @@ HENTAILIB = LibSite(
 class HentaiLib(MangaLib):
     name = "hentailib"
     domains = ("hentailib.me",)
+    needs_account = True
     cfg = HENTAILIB

@@ -44,8 +44,11 @@ tr:last-child td{border-bottom:0}
 .empty{padding:16px;color:var(--muted)}
 .set{display:flex;gap:18px;flex-wrap:wrap;align-items:center;padding:12px 16px;font-size:13px}
 .set label{display:flex;align-items:center;gap:7px;color:var(--muted)}
-.set input{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:5px 8px;width:92px}
+.set input, .pace select{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:5px 8px;width:92px}
 .set input[type=checkbox]{width:auto;accent-color:var(--accent)}
+.pace{padding:0 16px 14px}
+.pace select{width:auto;min-width:180px}
+.pace .note{margin:0 0 10px}
 .prv{display:flex;gap:10px;align-items:flex-start;margin-top:6px}
 .prv img{width:180px;border-radius:6px;border:1px solid var(--line);background:#fff}
 .note{font-size:12px;color:var(--muted);margin-top:4px}
@@ -61,6 +64,7 @@ tr:last-child td{border-bottom:0}
   <nav class="tabs"><a href="/">Панель</a><a href="/queue" class="on">Очередь <b id="cnt">0</b></a></nav>
   <span class="sp"></span>
   <span class="live" id="live"><i></i>обновляется сам</span>
+  <button class="btn" id="restartBtn" title="Перезапустить панель из этой папки. Страница обновится сама.">Перезапуск</button>
   <button class="btn" id="gpause"></button>
 </header>
 <main>
@@ -74,6 +78,10 @@ tr:last-child td{border-bottom:0}
       <label>Лимит автообновления по умолчанию <input type="number" id="al" min="1"> глав</label>
       <button class="btn" id="saveSet">Сохранить</button>
       <span class="muted" id="setNote"></span>
+    </div>
+    <div class="pace">
+      <div class="note">Без входа сайт можно ускорить: две главы сразу или три картинки одной главы. Эти же сайты потом можно продублировать со второго адреса. Где глава открывается cookie или токеном аккаунта, скорость не меняется — качается как сейчас, только с домашнего адреса. Если сайт ответит 429 или закроет доступ, быстрый режим сам вернётся на «как сейчас».</div>
+      <table id="paces"></table>
     </div></section>
   <section><h2>История <small>завершённые задачи (ничего не удаляется)</small></h2><div id="hist"></div></section>
   <section><h2>История печати <small>реальные печати из журнала и ручные отметки</small></h2><div id="prints"></div></section>
@@ -131,7 +139,16 @@ function render(){
     <td>${s.last_result?`${esc(fmtD(s.last_result.at))} — <span class="${s.last_result.action==='need_choice'?'warn':s.last_result.action==='error'||s.last_result.action==='auth'?'bad':''}">${esc(s.last_result.message||s.last_result.action)}</span>`:'<span class="muted">ещё не было</span>'}</td><td>${s.enabled&&s.next_at?esc(fmtD(s.next_at)):''}</td></tr>`).join('')}</table>`:'<div class="empty">Автообновлений нет. Включаются в настройках проекта (⚙ в дереве панели).</div>';
   const KP={print:'напечатано',mark_printed:'отмечено вручную',mark_unprinted:'отметка снята',mark_cleared:'отметка снята'};
   $('prints').innerHTML=Q.prints.length?`<table><tr><th>Когда</th><th>Что</th><th>Событие</th><th>Листы</th><th>Принтер</th></tr>${Q.prints.slice(0,60).map(r=>`<tr><td>${esc(fmtD(r.at))}</td><td>${esc(r.title)}</td><td>${KP[r.kind]||r.kind}</td><td>${r.sheets?esc(r.sheets.join(', ')):r.count??'все'}</td><td>${esc(r.printer||'')}</td></tr>`).join('')}</table>`:'<div class="empty">Печатей ещё не было.</div>';
-  if(!setDirty){const s=Q.settings;$('conc').value=s.concurrency;$('ns').value=s.night_start;$('ne').value=s.night_end;$('al').value=s.auto_limit;$('setNote').textContent=`ближайшее «ночью»: ${fmtD(Q.night_next)}`}
+  if(!setDirty){const s=Q.settings;$('conc').value=s.concurrency;$('ns').value=s.night_start;$('ne').value=s.night_end;$('al').value=s.auto_limit;$('setNote').textContent=`ближайшее «ночью»: ${fmtD(Q.night_next)}`;paintPace()}
+}
+let paceSig='';
+function paintPace(){
+  const rows=Q.paces||[];
+  const sig=JSON.stringify(rows.map(p=>[p.domain,p.mode,!!p.account,(p.note&&p.note.message)||'']));
+  if(sig===paceSig&&$('paces').children.length)return;
+  paceSig=sig;
+  const opts=(cur)=>[['calm','как сейчас'],['chapters','2 главы сразу'],['pages','3 страницы сразу']].map(([v,l])=>`<option value="${v}"${cur===v?' selected':''}>${l}</option>`).join('');
+  $('paces').innerHTML=rows.length?`<tr><th>Сайт</th><th>Скачивание</th></tr>`+rows.map(p=>`<tr><td>${esc(p.label)}</td><td>${p.account?'как сейчас<div class="note">аккаунт, только с домашнего адреса</div>':`<select data-pace="${esc(p.domain)}">${opts(p.mode)}</select>${p.note&&p.note.message?`<div class="note warn">${esc(p.note.message)}</div>`:''}`}</td></tr>`).join(''):'';
 }
 /* t285: полный список открытых сессий (во всех тайтлах); внутри проекта панель показывает только свои */
 async function loadSess(){try{const r=await api('/api/sessions'),SS=r.sessions.filter(s=>s.status!=='closed'),or=r.orphan_pending||[];
@@ -152,7 +169,12 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-a]')
   b.disabled=true;try{await api('/api/queue/action',{id:b.dataset.id,action:a});await load()}catch(x){toast(x.message,true)}finally{b.disabled=false}});
 $('gpause').onclick=async()=>{try{await api('/api/queue/settings',{paused:!Q.counts.paused});await load()}catch(e){toast(e.message,true)}};
 ['conc','ns','ne','al'].forEach(id=>$(id).addEventListener('input',()=>setDirty=true));
-$('saveSet').onclick=async()=>{try{await api('/api/queue/settings',{concurrency:+$('conc').value,night_start:$('ns').value,night_end:$('ne').value,auto_limit:+$('al').value});setDirty=false;toast('Сохранено');await load()}catch(e){toast(e.message,true)}};
+document.addEventListener('change',e=>{if(e.target.matches&&e.target.matches('[data-pace]'))setDirty=true});
+$('saveSet').onclick=async()=>{try{
+  const site_pace={};
+  document.querySelectorAll('[data-pace]').forEach(s=>{site_pace[s.dataset.pace]=s.value});
+  await api('/api/queue/settings',{concurrency:+$('conc').value,night_start:$('ns').value,night_end:$('ne').value,auto_limit:+$('al').value,site_pace});
+  setDirty=false;paceSig='';toast('Сохранено');await load()}catch(e){toast(e.message,true)}};
 load();setInterval(()=>{if(!document.hidden)load()},2000);
 </script>
 <script src="/static/printbar.js"></script>

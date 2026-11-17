@@ -1013,7 +1013,7 @@ def tree(lib: dict, info_fn=None, show_hidden: bool = False) -> list[dict]:
 
 
 def build_bundle_rec(rec: dict, input_root: Path, out_root: Path, opts=None, log=print, progress=None,
-                     lib_root: Path | None = None) -> dict:
+                     lib_root: Path | None = None, reuse_from: Path | None = None) -> dict:
     """Собрать склейку (запись library.bundles) общей раскладкой. -> manifest."""
     from .layout import build_bundle
     # библиотека лежит рядом с основным out (print_out/library.json), а не рядом с кэшем раскладки
@@ -1028,7 +1028,8 @@ def build_bundle_rec(rec: dict, input_root: Path, out_root: Path, opts=None, log
                         extra_pages=bundle_extra_pages(lib_root or out_root, rec),
                         chapter_covers=bundle_chapter_covers(lib_root or out_root, input_root, rec),
                         extra_manifest={"bundle_title": rec.get("title"), "project": rec["project"],
-                                        "volume_bundle": rec.get("volume_bundle")})
+                                        "volume_bundle": rec.get("volume_bundle")},
+                        reuse_from=reuse_from)
 
 
 def volume_bundles(out_root: Path, chapter_names: list[str], input_root: Path, opts=None, log=print,

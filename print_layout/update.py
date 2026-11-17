@@ -17,6 +17,7 @@ import json
 import re
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -209,8 +210,12 @@ def _keep_old_bundle(out_root: Path, bid: str, log) -> str | None:
 
 def execute(project: str, volumes: list[str] | None = None, input_root: Path = DEFAULT_IN,
             out_root: Path = DEFAULT_OUT, opts: Options | None = None, log=print, progress=None,
-            chapter_progress=None) -> dict:
-    """Докачать новые главы выбранных томов и собрать/пересобрать их склейки."""
+            chapter_progress=None, assemble: bool = True) -> dict:
+    """Докачать новые главы выбранных томов.
+
+    assemble=True (CLI): после скачивания собрать/пересобрать склейки томов и A4 одиночных глав.
+    assemble=False (панель): только картинки в downloads, без раскладки и без конвейера.
+    """
     from .sources.download import download_chapter
     plan = make_plan(project, input_root, out_root, log=log)
     pid = plan["project"]
@@ -220,7 +225,14 @@ def execute(project: str, volumes: list[str] | None = None, input_root: Path = D
            "skipped": [], "failed": [], "bundles": [], "unavailable": [u for u in plan["unavailable"] if u["volume"] in vols],
            "listing_total": plan["listing_total"]}
     adapter = get_adapter(plan["url"])
-    for i, e in enumerate(todo, 1):
+    from . import pace
+    slots = pace.chapter_slots(adapter.name)
+    if slots > 1 and len(todo) > 1:
+        log(f"скорость: {pace.LABEL['chapters']} ({adapter.name})")
+    box = threading.Lock()
+
+    def one(item):
+        i, e = item
         lab = f"том {e['volume']} гл. {e['chapter']}"
         log(f"глава {i} из {len(todo)}: {lab}")
         if chapter_progress:
@@ -232,23 +244,41 @@ def execute(project: str, volumes: list[str] | None = None, input_root: Path = D
                 library.register(Path(dl["folder"]), out_root)
                 n_pages = len(list_pages(Path(dl["folder"]))) if Path(dl["folder"]).is_dir() else 0
                 if not n_pages:  # честно: глава без страниц — не «скачано»
-                    res["failed"].append(dict(e, folder=meta.folder, message="скачано 0 страниц (вход/донат/сайт не отдал картинки)"))
+                    with box:
+                        res["failed"].append(dict(e, folder=meta.folder, message="скачано 0 страниц (вход/донат/сайт не отдал картинки)"))
                     log("  0 страниц — считаю ошибкой")
                     continue
-                res["downloaded"].append(dict(e, folder=meta.folder, pages=dl["pages"], got=dl["downloaded"],
-                                              skipped_pages=dl["skipped"]))
+                with box:
+                    res["downloaded"].append(dict(e, folder=meta.folder, pages=dl["pages"], got=dl["downloaded"],
+                                                  skipped_pages=dl["skipped"]))
         except AuthRequired as ex:
             info = ex.info() if hasattr(ex, "info") else {}
             why = "платная/донат" if info.get("reason") == "paid" else "нужен вход"
-            res["skipped"].append(dict(e, reason=why, message=str(ex)))
+            with box:
+                res["skipped"].append(dict(e, reason=why, message=str(ex)))
             log(f"  пропуск: {why}")
         except Exception as ex:  # noqa: BLE001 — одна глава не валит всё обновление
-            res["failed"].append(dict(e, message=f"{type(ex).__name__}: {ex}"))
+            with box:
+                res["failed"].append(dict(e, message=f"{type(ex).__name__}: {ex}"))
             log(f"  ошибка: {ex}")
-    if chapter_progress:
-        chapter_progress(len(todo), len(todo), "склейки томов")
-    # склейки: тома, где что-то поменялось или склейки ещё нет
+
+    pace.run_limited(list(enumerate(todo, 1)), one, slots)
+    if assemble:
+        if chapter_progress:
+            chapter_progress(len(todo), len(todo), "склейки томов")
+    # склейки: тома, где что-то поменялось или склейки ещё нет. Панель (assemble=False) этот блок пропускает.
     lib = library.sync(input_root, out_root)
+    if not assemble:
+        with library._LOCK:
+            l3 = library.load(out_root)
+            if pid in l3["projects"]:
+                l3["projects"][pid]["last_update"] = {"at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                                      "downloaded": len(res["downloaded"]), "skipped": len(res["skipped"]),
+                                                      "failed": len(res["failed"]), "bundles": []}
+                library.save(out_root, l3)
+        res["built"] = []
+        res["ok"] = not res["failed"]
+        return res
     changed = {e["volume"] for e in res["downloaded"]}
     for V in plan["volumes"]:
         vk = V["volume"]

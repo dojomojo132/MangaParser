@@ -105,6 +105,7 @@ class ChapterMeta:
 class Adapter:
     name = "base"
     domains: tuple = ()
+    needs_account = False  # True — страницы главы только с cookie/токеном аккаунта: без второго адреса и без параллели
 
     def match(self, url: str) -> bool:
         host = (urlparse(normalize_url(url)).hostname or "").lower()

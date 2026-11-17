@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 import time
 from pathlib import Path
 
 from PIL import Image
 
+from .. import pace
 from .base import (Adapter, AuthRequired, ChapterMeta, HttpError, NeedChapter, NotManga, PageRef, SourceError,
                    http_get, url_domain)
 
@@ -53,6 +55,7 @@ def fetch_page(adapter: Adapter, meta: ChapterMeta, page: PageRef, retries: int 
                 return data, _ext(page, url, ctype)
             except HttpError as e:
                 last = e
+                pace.observe_http(meta.site, e.status, e.body)
                 if e.status in (403, 404) and not refreshed:
                     newp = adapter.refresh(meta, page, e.status)
                     if newp is not None:
@@ -82,10 +85,15 @@ def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print,
     except (AuthRequired, NotManga, NeedChapter):
         raise
     except HttpError as e:
+        pace.observe_http(meta.site, e.status, e.body)
         if e.status == 401:  # сайт прямо требует вход
             raise AuthRequired(f"{meta.site}: сайт ответил 401 — нужен вход", domain=url_domain(meta.url),
                                kind="cookie") from None
         raise SourceError(f"{meta.site}: не удалось получить список страниц: {e}") from None
+    except SourceError as e:
+        if pace.looks_blocked(str(e)):
+            pace.note_blocked(meta.site, 429 if "429" in str(e) else 403)
+        raise
     except Exception as e:
         have = sorted(p for p in folder.glob("*") if p.suffix.lower().lstrip(".") in IMAGE_EXT) if folder.is_dir() else []
         if have:
@@ -95,6 +103,12 @@ def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print,
     folder.mkdir(parents=True, exist_ok=True)
     got = skipped = 0
     total = len(pages)
+    if pace.page_slots(meta.site) > 1:
+        got, skipped = _download_pages_parallel(adapter, meta, pages, folder, total, log, progress)
+        if progress:
+            progress("download", total, total)
+        _write_source(folder, meta, total)
+        return {"folder": str(folder), "pages": total, "downloaded": got, "skipped": skipped, "offline": False}
     for page in pages:
         if progress:
             progress("download", page.index - 1, total)
@@ -120,9 +134,87 @@ def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print,
         log(f"  {page.index:03d}.{ext}  {len(data) // 1024} КБ  ({page.index}/{total})")
     if progress:
         progress("download", total, total)
+    _write_source(folder, meta, total)
+    return {"folder": str(folder), "pages": total, "downloaded": got, "skipped": skipped, "offline": False}
+
+
+def _write_source(folder: Path, meta: ChapterMeta, total: int) -> None:
     info = {"site": meta.site, "url": meta.url, "title": meta.title, "folder": meta.folder, "pages": total,
             "downloaded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "series": meta.series, "volume": meta.volume, "chapter": meta.number, "kind": meta.kind,
             "source_id": meta.source_id, "reading": meta.reading}
     (folder / ".source.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
-    return {"folder": str(folder), "pages": total, "downloaded": got, "skipped": skipped, "offline": False}
+
+
+def _page_pending(folder: Path, page: PageRef):
+    """Уже скачанная или удалённая страница. -> (пропустить, существующий файл)."""
+    ex = existing_page(folder, page.index)
+    if ex is not None and (not page.size or ex.stat().st_size == page.size):
+        return True, ex
+    if ex is None and existing_page(folder / "_deleted", page.index) is not None:
+        return True, None
+    return False, ex
+
+
+def _store_page(folder: Path, page: PageRef, data: bytes, ext: str, ex: Path | None) -> str | None:
+    warn = None
+    if page.size and len(data) != page.size:
+        warn = f"стр. {page.index}: размер {len(data)} ≠ {page.size} из API"
+    target = folder / f"{page.index:03d}.{ext}"
+    if ex is not None and ex != target:
+        ex.replace(ex.with_name(ex.name + ".old"))
+    part = target.with_name(target.name + ".part")
+    part.write_bytes(data)
+    part.replace(target)
+    return warn
+
+
+def _download_pages_parallel(adapter, meta, pages, folder, total, log, progress) -> tuple[int, int]:
+    """До pace.PAGE_SLOTS картинок одновременно. Если сайт по ходу вернули на calm — остальные по одной."""
+    skipped = 0
+    pending = []
+    for page in pages:
+        skip, ex = _page_pending(folder, page)
+        if skip:
+            skipped += 1
+            continue
+        pending.append((page, ex))
+    if len(pending) > 1:
+        log(f"  страницы: {pace.PAGE_SLOTS} сразу")
+    state = {"got": 0, "done": skipped}
+    warns: list[str] = []
+    lock = threading.Lock()
+    serial = threading.Lock()
+    last = {"t": 0.0, "used": False}
+
+    def work(item):
+        page, ex = item
+        slow = pace.page_slots(meta.site) == 1
+        if slow:
+            serial.acquire()
+        try:
+            if slow and last["used"]:
+                wait = last["t"] + meta.pause_s - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+            data, ext = fetch_page(adapter, meta, page, log=log)
+            warn = _store_page(folder, page, data, ext, ex)
+            if slow:
+                last["t"] = time.monotonic()
+                last["used"] = True
+        finally:
+            if slow:
+                serial.release()
+        with lock:
+            if warn:
+                warns.append(warn)
+            state["got"] += 1
+            state["done"] += 1
+            done = state["done"]
+        log(f"  {page.index:03d}.{ext}  {len(data) // 1024} КБ  ({page.index}/{total})")
+        if progress:
+            progress("download", done, total)
+
+    pace.run_limited(pending, work, pace.PAGE_SLOTS)
+    meta.warnings.extend(warns)
+    return state["got"], skipped

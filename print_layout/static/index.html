@@ -102,6 +102,9 @@ button,input,select{font:inherit;color:inherit}
 .cand-card label{display:flex;gap:6px;align-items:center;font-size:13px;cursor:pointer}
 .cand-tag{font-size:11px;padding:0 6px;border-radius:8px;border:1px solid var(--line);color:var(--muted);margin-left:4px}
 .sheet.pg .pdel{position:absolute;right:6px;bottom:6px;z-index:3;display:none;padding:2px 8px;font-size:12px;border-radius:6px;border:1px solid #e5484d;background:#2a1517;color:#ff8a8d;cursor:pointer}
+.cap .pmv{margin-left:4px;padding:0 6px;font-size:12px;border-radius:6px;border:1px solid #6b7280;background:#20242c;color:#e5e7eb;cursor:pointer}
+.cap .pmv:disabled{opacity:.35;cursor:default}
+.cap .xadd{margin-left:6px;color:#bef264;font-size:12px}
 .sheet.pg .pview{position:absolute;left:8px;top:38px;z-index:3;display:none;padding:2px 8px;font-size:12px;border-radius:6px;border:1px solid #6b7280;background:rgba(18,20,24,.88);color:#e5e7eb;cursor:pointer}
 .sheet.pg:hover .pview,.sheet.pg.on .pview{display:block}.sheet.pg .pview:hover{background:#374151;color:#fff}
 .sheet.pg:hover .pdel,.sheet.pg.on .pdel{display:block}.sheet.pg .pdel:hover{background:#e5484d;color:#fff}
@@ -626,7 +629,8 @@ html.lvblur{--cblur:14px}
 .crow .cst{flex:none;display:flex;align-items:center}
 .crow .cst .stc{width:34px;height:34px}
 /* t468: статус и кнопка «Обработать/Переобработать» */
-.procst{font-size:11px;color:#8a93a0;white-space:nowrap;margin:0 6px}.procst.done{color:#5cb85c}.procst.part{color:#e0a800}.procst.run{color:#4da3ff}
+.procst{font-size:11px;color:#8a93a0;white-space:nowrap;margin:0 6px}.procst.done{color:#5cb85c}.procst.part{color:#e0a800}.procst.run{color:#4da3ff}.procst.none{color:#8a93a0}
+.pipe-steps .row{margin:4px 0 4px 12px}
 .ic.txt.pproc,.btn.pproc{font-size:11px;white-space:nowrap}.tcap .pproc{margin-left:4px;padding:0 6px}.tcap small.procst{display:block;margin:2px 0 0;overflow:visible!important;text-overflow:clip!important;max-width:none!important;white-space:nowrap}
 .crow .procst,.crow .pproc{flex:none}
 
@@ -672,10 +676,11 @@ html.lvblur{--cblur:14px}
       <button class="btn" id="backBtn" title="Назад" aria-label="Назад">←</button>
       <h1 id="topTitle">Библиотека</h1><span id="topSub" class="meta"></span>
       <span class="tsp"></span>
-      <button id="urlProc" class="btn primary" title="Вставить ссылку на тайтл или главу: скачивание и сборка через очередь">Обработать</button>
+      <button id="urlProc" class="btn primary" title="Скачать картинки как есть. Апскейл, конвейер и раскладка не запускаются">Скачать</button>
       <button class="btn" id="sessNew" title="Создать именованную рабочую сессию: в неё можно выйти и вернуться, всё восстановится">Создать сессию</button><span id="sessCur" class="meta"></span>
 <button class="btn" id="lsOpen" title="Настройки раскладки и печати: поля, промежутки, прошивка, бумага, обложка">📐</button>
 <button class="btn" id="accOpen" title="Настройки сайтов: доступы (вход, cookie) и заявки на новые сайты">⚙</button>
+      <button class="btn" id="restartBtn" title="Перезапустить панель из этой папки. Страница обновится сама. Идущая загрузка продолжится, печать сама не повторится.">Перезапуск</button>
       <span hidden><button class="btn" id="newProj" title="Новый проект по ссылке на тайтл или главу (название и обложка подтянутся с сайта)">＋ Проект</button><button class="btn" id="projMgr" title="Проекты и папки: новая папка, перенос проектов в папку, объединение проектов">📁 Папки</button><button class="btn" id="trashBtn" title="Корзина: удалённое, восстановить">🗑</button></span>
       <a class="qlink" id="qlink" href="/queue" title="Очередь загрузок и печати">Очередь <b id="qcnt">0</b></a>
     </div>
@@ -692,7 +697,7 @@ html.lvblur{--cblur:14px}
         </div>
       </div>
       <div class="parsed" id="parsed"></div>
-      <button id="run" class="btn primary">Скачать и собрать</button>
+      <button id="run" class="btn primary">Скачать</button>
     </div>
     <div class="steps" id="steps">
       <div class="step" data-s="download"><span class="dot"></span><span id="s-dl">Скачивание</span></div>
@@ -708,7 +713,9 @@ html.lvblur{--cblur:14px}
     <a href="#" class="ni on" id="nvLib" title="Библиотека: все тайтлы"><span class="nic">📚</span><span class="nlb">Библиотека</span></a>
     <a href="#" class="ni" id="nvFold" title="Проекты и папки: новая папка, перенос проектов в папку, объединение проектов"><span class="nic">🗂</span><span class="nlb">Коллекции / папки</span></a>
     <a href="#" class="ni" id="nvNew" title="Новый проект по ссылке на тайтл или главу"><span class="nic">＋</span><span class="nlb">Новый проект</span></a>
-    <a href="/queue" class="ni" id="nvQ" title="Очередь загрузок и печати"><span class="nic">⬇</span><span class="nlb">Загрузки / очередь</span><b id="nvQc" class="nbadge"></b></a>
+    <a href="#" class="ni" id="nvDl" title="Только скачивание картинок, без апскейла и раскладки"><span class="nic">⬇</span><span class="nlb">Скачивание</span></a>
+    <a href="#" class="ni" id="nvProc" title="Только обработка уже скачанных страниц: старый апскейл или конвейер. Ничего не качает"><span class="nic">✦</span><span class="nlb">Обработка</span></a>
+    <a href="/queue" class="ni" id="nvQ" title="Очередь загрузок и печати"><span class="nic">☰</span><span class="nlb">Очередь</span><b id="nvQc" class="nbadge"></b></a>
     <a href="#" class="ni" id="nvTrash" title="Корзина: удалённое, восстановить"><span class="nic">🗑</span><span class="nlb">Корзина</span></a>
     <a href="#" class="ni" id="nvSet" title="Настройки сайтов, доступы и размытие обложек"><span class="nic">⚙</span><span class="nlb">Настройки</span></a>
   </nav>
@@ -736,7 +743,7 @@ html.lvblur{--cblur:14px}
     <div class="filters" id="filters" hidden><label class="onlyun"><input type="checkbox" id="onlyUn"></label></div>
     <div id="tree"></div>
     <div class="selbar" id="selbar"><b id="selInfo">Выбрано 0</b>
-      <button class="btn primary" id="mergeBtn" title="одна сборка из выбранных глав: общая обложка и нумерация листов">Склеить</button>
+      <button class="btn primary" id="mergeBtn" title="Общий порядок страниц выбранных глав. Раскладку на листы соберите отдельно">Склеить</button>
       <button class="btn" id="moveBtn">Перенести…</button>
       <button class="btn" id="delBtn" title="убрать выбранные главы/склейки в корзину (можно восстановить)" style="color:#c0392b">Удалить…</button>
       <button class="btn" id="foldBtn" style="display:none">В папку…</button>
@@ -749,7 +756,7 @@ html.lvblur{--cblur:14px}
   </main>
 
   <aside class="right">
-    <div class="sec" id="pmodeSec"><div class="seg" id="pmode" style="width:100%"><button data-v="pages" class="on" style="flex:1">Печать страниц</button><button data-v="cover" style="flex:1">Печать обложки</button><button data-v="printer" style="flex:1">Настройки принтера</button></div></div>
+    <div class="sec" id="pmodeSec"><div class="seg" id="pmode" style="width:100%"><button data-v="pages" class="on" style="flex:1">Печать страниц</button><button data-v="proc" style="flex:1">Обработка</button><button data-v="cover" style="flex:1">Печать обложки</button><button data-v="printer" style="flex:1">Настройки принтера</button></div></div>
     <div class="sec" id="cvSec" style="display:none">
       <h3>Печать обложки</h3>
       <div class="cnote" style="margin-bottom:6px">задняя | корешок | лицевая · свои настройки у каждой главы</div>
@@ -794,9 +801,8 @@ html.lvblur{--cblur:14px}
       <input type="file" id="cvFile" accept="image/*" style="display:none">
       <button class="btn primary" id="cvBuild" style="width:100%;margin-top:8px">Собрать обложку</button>
       <div class="cnote" id="cvInfo" style="margin-top:6px"></div>
-      <h3 style="margin-top:10px">Печать (Canon MP220)</h3>
-      <div class="row"><label>Цвет</label><select id="cvColor"><option value="mono">ч/б</option><option value="color">цветная</option></select></div>
-      <div class="row"><label>Качество</label><select id="cvQual"><option value="high">высокое</option><option value="standard">стандартное</option></select></div>
+      <h3 style="margin-top:10px">Печать обложки</h3>
+      <div class="ohint">Цвет и качество берутся из «Настроек принтера», как у страниц.</div>
       <div class="row" title="Пробный прогон: ничего не уходит на принтер, только план"><label>Пробный прогон</label><label class="switch"><input type="checkbox" id="cvDry" checked><i></i></label></div>
       <button class="btn" id="cvPrOuter" style="width:100%;margin-top:6px">Печать: внешняя сторона</button>
       <button class="btn" id="cvPrInner" style="width:100%;margin-top:6px;display:none">Печать: внутренняя сторона (оборот)</button>
@@ -820,7 +826,8 @@ html.lvblur{--cblur:14px}
       <div class="ohint" id="orderHint"></div>
 <div class="ohint diff" id="legacyHint" style="display:none">Сборка в старом формате (старые метки/размер) <button type="button" id="legacyRebuild" style="margin-left:6px">Пересобрать</button></div>
       <div class="row" title="Обычная: лист = стр. 1-2, оборот 3-4. Под разрез: после разреза пополам половинки идут подряд (1/2, 3/4), оборот печатается повёрнутым на 180°"><label>Раскладка</label>
-        <select id="pimpo"><option value="pages" selected>Одиночные страницы (без раскладки)</option><option value="normal">Обычная (1-2 | 3-4)</option><option value="saddle">Под сшивание (тетрадки)</option><option value="cut">Под разрез (половинки 1/2, 3/4)</option><option value="draft-saddle">Черновик под сшивание</option></select></div>
+        <select id="pimpo"><option value="pages" selected>Одиночные страницы (без раскладки)</option><option value="normal">Обычная (1-2 | 3-4)</option><option value="saddle">Под сшивание (тетрадки)</option><option value="fuji">Фудживание (твёрдый переплёт)</option><option value="cut">Под разрез (половинки 1/2, 3/4)</option><option value="draft-saddle">Черновик под сшивание</option></select></div>
+      <div class="ohint" id="fujiHint" style="display:none">Твёрдый переплёт: тетради как у сшивания. Перед первой и после последней страницы — одна пустая страница того же формата. На листе это половина, не целый пустой лист.</div>
       <div class="row" title="итоговое «под сшивание»: бумажных листов в одной тетрадке. Общее значение пишется в config.json"><label>Листов в тетради (по умолчанию)</label><input id="sigDef" class="num" type="number" min="1" max="20" step="1" value="5"></div>
       <div class="row" title="своё значение для этой главы (.print_settings.json в папке главы); «как по умолч.» — брать общее"><label>…для этой главы</label><select id="sigCh" disabled><option value="">как по умолч.</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16">16</option><option value="17">17</option><option value="18">18</option><option value="19">19</option><option value="20">20</option></select></div>
       <div class="row" id="alRow" style="display:none" title="только «Под сшивание»: контент страницы (белая рамка/поля исходника определяются автоматически) прижимается к внешнему краю, по которому режут; лишнее белое уходит к корешку. Своё значение у главы хранится в .print_settings.json"><label>Выравнивание по внешнему краю</label><select id="alCh" disabled><option value="">как по умолч.</option><option value="1">вкл</option><option value="0">выкл</option></select></div>
@@ -832,22 +839,33 @@ html.lvblur{--cblur:14px}
       <div class="row" title="Перед каждой главой склейки вставляется страница-обложка (ваша картинка или серый заполнитель с названием). Нужна, чтобы заполнить все 4 места на листах. Решаете вы."><label>Вставлять обложку перед главой</label><label class="switch"><input type="checkbox" id="bcOn"><i></i></label></div>
       <div class="ohint" id="bcSum"></div>
       <div id="bcNeed"></div>
+      <div class="row" style="margin-top:8px"><button type="button" class="btn" id="bcAdd" title="Страница в конец склейки. Не ограничена числом пустых мест. Это обычная страница: исключить, разделить, удалить, поменять местами с другими добавленными.">＋ Добавить страницу</button></div>
+      <div class="ohint">На каждое пустое место — своя загрузка выше. «Добавить страницу» можно нажать сколько угодно раз, даже когда комплект уже полный.</div>
+      <div id="bcAdded"></div>
       <input type="file" id="bcFile" accept="image/*" style="display:none">
     </div>
     <div class="sec" id="upSec" style="display:none">
       <h3>Постобработка страниц</h3>
-      <div class="row" title="t394: апскейл и доводка — независимые настройки. Оригиналы не меняются; варианты в downloads_up/&lt;вариант&gt;/&lt;глава&gt;. Сочетания: только апскейл → 1,5x; только доводка; оба → 2x + доводка (как раньше)."><label id="upChL">Обработка этой главы</label>
-        <label title="Real-ESRGAN: без доводки — 1,5x; вместе с доводкой — 2x"><input type="checkbox" id="upUpscale"> Апскейл</label>
-        <label title="Уровни + резкость (без движка, если апскейл выключен)"><input type="checkbox" id="upDovod"> Доводка</label>
-        <span id="upMixed" class="cnote" style="display:none">разные у глав</span>
-        <select id="upMode" hidden aria-hidden="true"><option value="off">off</option><option value="up15">up15</option><option value="up2f">up2f</option><option value="fin">fin</option><option value="mixed" disabled>mixed</option></select></div>
-      <div class="row" title="t384/t394: сглаживание скринтонов (для лазерного Samsung). Одна общая настройка печати: нужна пересборка раскладки. Раньше только в окне запуска печати."><label><input type="checkbox" id="upDescreen"> Сглаживать скринтоны</label><span class="cnote">общая настройка · при смене — пересборка</span></div>
+      <div class="row"><label id="upChL">Обработка этой главы</label><span id="upMixed" class="cnote" style="display:none">разные у глав</span></div>
+      <div class="row" title="Real-ESRGAN: без доводки — 1,5x; вместе с доводкой — 2x. Галочка только выбирает режим. Обработка стартует кнопкой «Обработать».">
+        <label><input type="checkbox" id="upUpscale"> Апскейл</label>
+        <span class="procst" id="upStUpscale"></span>
+      </div>
+      <div class="row" title="Уровни + резкость (без движка, если апскейл выключен). Галочка только выбирает режим.">
+        <label><input type="checkbox" id="upDovod"> Доводка</label>
+        <span class="procst" id="upStDovod"></span>
+      </div>
+      <select id="upMode" hidden aria-hidden="true"><option value="off">off</option><option value="up15">up15</option><option value="up2f">up2f</option><option value="fin">fin</option><option value="mixed" disabled>mixed</option></select>
+      <div class="row" title="Галочка сохраняет выбор. Сама обработка и пересборка не стартуют — только кнопка «Обработать» или «Пересобрать раскладку».">
+        <label><input type="checkbox" id="upDescreen"> Сглаживать скринтоны</label>
+        <span class="procst" id="upStDescreen"></span>
+      </div>
       <div class="row" title="t449: новый конвейер (descreen на исходнике → 4× → кривая B → 600 dpi → Jarvis). По умолчанию «как сейчас» — старый путь не меняется, пока пресет не выбран явно."><label>Конвейер печати</label>
         <select id="pipePreset"><option value="">как сейчас (старый путь)</option></select>
-        <button type="button" class="btn" id="pipeRun" title="обработать страницы выбранным пресетом (без печати)">Обработать</button>
-        <button type="button" class="btn" id="pipeScratch" title="пересчитать выбранные/главу с нуля">С нуля</button>
+        <button type="button" class="btn" id="pipeScratch" title="пересчитать выбранные страницы с нуля">С нуля</button>
       </div>
-      <div class="row" id="procRow" title="t468: отдельная обработка главы заранее — page-шаги пресета (descreen, 4×, кривая) для всех страниц в кеш. Сборка потом берёт готовое."><label>Обработка главы</label><span class="procst" id="procSt"></span><button type="button" class="btn pproc" id="procBtn" hidden>Обработать</button></div>
+      <div id="pipeSteps" class="pipe-steps"></div>
+      <div class="row" id="procRow" title="Запуск обработки. Галочки и смена пресета очередь не ставят."><label>Запуск</label><span class="procst" id="procSt"></span><button type="button" class="btn pproc" id="procBtn">Обработать</button></div>
       <div class="ohint" id="pipeHint">По умолчанию всё как раньше. «Samsung лазер» и «серый 600» — только если выбрать их здесь или на плитке страницы.</div>
       <div class="row pipe-ed-bar" title="t458: редактор шагов выбранного пресета и ручная очистка кеша. Автолимиты не включены.">
         <button type="button" class="btn" id="pipeEdBtn" title="Список шагов: вкл/выкл, порядок, параметры. Встроенные пресеты только копируются.">Настроить шаги</button>
@@ -897,21 +915,30 @@ html.lvblur{--cblur:14px}
         <div class="row" title="Нерезкая маска (радиус 1,0 px, порог 3). «нет» — только уровни."><label>Резкость</label><select id="upSharp"><option value="off">нет</option><option value="soft">мягко</option><option value="mid">средне</option><option value="strong">сильно</option></select></div>
         <div class="ohint" id="upFinHint"></div>
       </div>
-      <div class="row" id="upTRow" title="Применяет выбранный режим и силу доводки ко всем главам тайтла и ставит их в очередь обработки (по одной главе)."><button type="button" class="btn" id="upTitleBtn">Применить ко всему тайтлу</button></div>
+      <div class="row" id="upTRow" title="Записывает выбранный режим и силу доводки всем главам тайтла. Очередь не ставит — запуск кнопкой «Обработать» в открытой главе."><button type="button" class="btn" id="upTitleBtn">Применить ко всему тайтлу</button></div>
       <div class="ohint" id="upSt"></div>
       <div class="pb" id="upPb" style="display:none"><i style="width:0%"></i></div>
       <div class="row" style="gap:6px"><button type="button" class="btn" id="upRun" style="display:none">Запустить заново</button><button type="button" class="btn" id="upStop" style="display:none">Остановить</button></div>
       <div class="row" style="gap:6px"><button type="button" class="btn" id="upCand" title="широкие страницы (развороты) главы/тома/тайтла: подсказка по линии деления, галочки «делить / не делить», «Разделить выбранные»">🔎 Кандидаты на деление…</button></div>
       <details id="upDet"><summary class="dsum"><h3 style="display:inline">Настройки движка апскейла</h3></summary>
+        <div class="row" title="Локальная видеокарта — как сейчас, realesrgan на этой машине. Облако — те же страницы на NVIDIA L4 в Modal; локальный движок при этом не запускается. Токен Modal в настройки не пишется."><label>Где считать</label>
+          <select id="upBackend"><option value="local">локальная видеокарта</option><option value="cloud">облако (Modal L4)</option></select></div>
+        <div class="row" id="upCloudRow" style="display:none" title="Для режимов 1,5× и 2× панели берите модель ×2: результат потом при необходимости уменьшается Lanczos. Модель ×4 тоже сработает, но сначала увеличит вчетверо — это дороже. Конвейер печати берёт свою модель шага."><label>Облачная модель</label>
+          <select id="upCloudModel">
+            <option value="MangaJaNai-2x">MangaJaNai ×2</option>
+            <option value="2x-MangaScaleV3">MangaScaleV3 ×2</option>
+            <option value="realesr-animevideov3">animevideov3 ×4</option>
+            <option value="4x_eula_digimanga_bw_v1">eula digimanga ×4</option>
+          </select></div>
         <div class="row"><label>Движок (exe)</label><input type="text" id="upExe" style="flex:1;min-width:0"></div>
         <div class="row"><label>Папка моделей</label><input type="text" id="upModels" style="flex:1;min-width:0"></div>
         <div class="row"><label>Модель</label><input type="text" id="upModel" style="flex:1;min-width:0"></div>
         <div class="row" title="Потолок масштаба для режима 1,5x (1,0–2,0). Движок делает ×2, затем Lanczos уменьшает до min(масштаб, сколько нужно, чтобы выйти на порог dpi)."><label>Масштаб, ×</label><input type="number" id="upFactor" min="1" max="2" step="0.05" style="width:80px"></div>
         <div class="row" title="Страница увеличивается, если её фактический dpi на листе (типовая раскладка «максимум A4», развороты в паре) ниже этого порога. Развороты тоже участвуют. Итог не выше порога — лишнее уменьшается Lanczos."><label>Порог, dpi на листе</label><input type="number" id="upMinDpi" min="72" max="600" step="10" style="width:90px"></div>
-        <div class="row" title="Тайлы realesrgan-ncnn-vulkan (-t) под 6 ГБ VRAM (GTX 1060). 0 — автоматически: 400 для средних страниц, 200 для больших (от ~8 Мп или сторона ≥ 3000 px)."><label>Тайл GPU, px (0 = авто)</label><input type="number" id="upTile" min="0" max="1024" step="50" style="width:90px"></div>
+        <div class="row" title="Локально: тайл realesrgan под 6 ГБ VRAM. 0 — авто (400 для средних, 200 для больших). В облаке 0 — тайл сервера (256); своё число уходит в Modal как tile. Авто-тайл локальной карты в облако не передаётся."><label>Тайл GPU, px (0 = авто)</label><input type="number" id="upTile" min="0" max="1024" step="50" style="width:90px"></div>
         <div class="row" title="После обработки страниц (апскейл/доводка) широкие страницы главы автоматически делятся пополам: порядок половин по направлению главы, белые поля сверху/снизу убираются, оригинал уходит в _deleted/ (откат — «Удалённые»). Портретные страницы, исключённые и помеченные «не делить» не трогаются. По умолчанию выключено."><label>Автоделение широких страниц после обработки</label><input type="checkbox" id="upAuto"></div>
         <div class="row"><button type="button" class="btn" id="upSave">Сохранить настройки</button></div>
-        <div class="ohint">Смена модели, масштаба или порога dpi: апскейл пересчитается кнопкой «Запустить заново» (до этого листы собираются из оригиналов). «Только доводка» движок не использует. AVIF и WebP перед движком конвертируются во временный PNG, оригиналы не меняются.</div>
+        <div class="ohint">Смена модели, способа (локально или облако), масштаба или порога dpi: апскейл пересчитается кнопкой «Запустить заново» (до этого листы собираются из оригиналов). «Только доводка» движок не использует. AVIF и WebP перед движком конвертируются во временный PNG, оригиналы не меняются. Облако: пакет modal и переменные MODAL_TOKEN_ID / MODAL_TOKEN_SECRET, в файл настроек их не класть.</div>
       </details>
     </div>
     <div class="sec" id="advSec">
@@ -919,11 +946,14 @@ html.lvblur{--cblur:14px}
       <div class="row"><label>Метки реза</label>
         <select id="marks"><option value="through" selected>сквозные линии + засечки</option><option value="corners">угловые</option><option value="lines">линии по 4 сторонам</option>
           <option value="both">угловые + линии</option><option value="none">без меток</option></select></div>
+      <div class="row" title="Пунктир по центру листа в раскладке «под сшивание». Точки прокола не убирает. По умолчанию включено. На уже собранных листах появится после пересборки."><label>Линии сгиба</label><label class="switch"><input type="checkbox" id="foldLines" checked><i></i></label></div>
+      <div class="row" title="Только «под сшивание». Включено: линии среза есть на лице внешнего листа каждой тетради и больше нигде. Выключено (по умолчанию): линии среза на каждом листе, как сейчас."><label>Срез только снаружи</label><label class="switch"><input type="checkbox" id="trimOuter"><i></i></label></div>
       <div class="row" title="стандарт — поля 8 мм; максимум A4 — поля до предела MP220 (3–6 мм), зазор 3 мм, номера в зазоре; книжный — 1 страница на сторону A4 книжного под формат книги (бумаги вдвое больше)"><label>Размер страницы</label>
         <select id="psize"><option value="standard">стандарт</option><option value="max_a4" selected>максимум A4</option><option value="book:145x205">книжный 145×205</option><option value="book:a5">книжный A5 148×210</option></select></div>
       <div class="row"><label>Поля, мм</label><input id="margin" class="num" type="number" min="3" max="30" step="0.5" value="8"></div>
       <div class="row"><label>Развороты отдельно</label><label class="switch"><input type="checkbox" id="spreads"><i></i></label></div>
       <div class="row" title="мелкие серые номера под страницами и «стр. 1-2 · лист 5/40» на поле; у старых сборок появятся после «Пересобрать»"><label>Номера страниц</label><label class="switch"><input type="checkbox" id="pnums" checked><i></i></label></div>
+      <div class="row" title="Подпись на листе раскладки: «л.3 · 1» — лицевая, «л.3 · 2» — оборот. На драйвер принтера не влияет. Появится после пересборки."><label>Сторона листа (1/2)</label><label class="switch"><input type="checkbox" id="sides" checked><i></i></label></div>
 <div id="draftSec" style="margin-top:6px">
       <details id="draftDet"><summary class="dsum"><h3 style="display:inline">Черновик · сшивка по центру</h3></summary>
       <div class="row"><label>Сборка</label>
@@ -956,11 +986,12 @@ html.lvblur{--cblur:14px}
       <div class="row"><label>Принтер</label>
         <select id="printer" style="flex:1;min-width:0"></select>
         <button class="btn" id="prnReload" title="refresh printers" style="padding:4px 10px">Обновить список</button></div>
-      <div class="row" title="t395: порядок печати оборотов при ручном дуплексе. Для Samsung ML-2015 — «обратный» (новый лист ложится сверху лицом вниз); для Canon MP220 — «прямой». Сохраняется в профиле принтера; текущий дуплекс в pending уже зафиксировал свой порядок."><label>Порядок оборотов</label>
+      <div class="row" title="Один набор для всех кнопок печати: выбранные листы, тетради, допечатка, плохие, обложка и тестовый лист."><label>Качество</label>
+        <select id="prQual"><option value="high">высокое</option><option value="standard">стандартное</option></select></div>
+      <div class="row" title="Лист уходит в оттенках серого. Сборка не меняется."><label>Ч/б</label><label class="switch"><input type="checkbox" id="prMono" checked><i></i></label></div>
+      <div class="row" title="Порядок оборотов при ручном дуплексе. Для Samsung ML-2015 — обратный. Для Canon MP220 — прямой. Сохраняется в профиле принтера."><label>Порядок оборотов</label>
         <select id="prBo" style="flex:1;min-width:0"><option value="forward">прямой (1→N) — Canon / лицом вверх</option><option value="reverse">обратный (N→1) — Samsung / лицом вниз сверху</option></select></div>
-      <div class="row" title="t452: та же настройка print.back_order. По умолчанию выкл. (прямой 1→N). Для Samsung ML-2015 включите: после лица пачка перекладывается целиком, обороты печатаются с последнего листа к первому. Лица не меняются."><label><input type="checkbox" id="prBoRev"> Оборот в обратном порядке</label><span class="cnote">N→1, для Samsung / лицом вниз сверху</span></div>
       <div class="ohint" id="prBoHint" style="margin-top:-4px"></div>
-      <div class="row" title="для ручной двусторонней печати: «л.3 · 1» — лицевая, «л.3 · 2» — оборот (лист PDF N → бумажный лист ⌈N/2⌉, нечётный — сторона 1)"><label>Сторона листа (1/2)</label><label class="switch"><input type="checkbox" id="sides" checked><i></i></label></div>
     </div>
 <div class="sec calib" id="calibSec">
       <details id="calibDet"><summary><h3 style="display:inline">Калибровка и подача</h3></summary>
@@ -1042,13 +1073,12 @@ html.lvblur{--cblur:14px}
     <dl id="mInfo"></dl>
     <div class="note" id="mNote"></div>
     <div class="dupset"><label for="mDup">Режим</label><select id="mDup"><option value="off">Односторонняя</option><option value="manual">Двусторонняя (ручной переворот)</option><option value="auto" id="mDupAuto">Двусторонняя (авто)</option></select>
-      <label for="mBo" class="dmo" title="t395: зависит от того, как принтер складывает листы в выход. Canon MP220 — лицом вверх, лист 1 внизу → прямой. Samsung ML-2015 — каждый новый лист лицом вниз сверху → обратный.">Порядок оборотов</label><select id="mBo" class="dmo"><option value="forward">прямой (1→N) — выход лицом вверх (Canon MP220)</option><option value="reverse">обратный (N→1) — выход лицом вниз, лист сверху (Samsung)</option></select>
-      <span class="dmo"></span><label class="dmo"><input type="checkbox" id="mBoRev"> Оборот в обратном порядке</label>
+      <label for="mBo" class="dmo" title="Тот же порядок, что в «Настройках принтера».">Порядок оборотов</label><select id="mBo" class="dmo"><option value="forward">прямой (1→N) — выход лицом вверх (Canon MP220)</option><option value="reverse">обратный (N→1) — выход лицом вниз, лист сверху (Samsung)</option></select>
       <span class="dmo"></span><label class="dmo"><input type="checkbox" id="mRot"> перевернуть оборот на 180°</label></div>
     <div class="qset dmo" id="mFrChunkRow"><label title="MP220 иногда захватывает два листа. С паузой лицевая уходит порциями по N листов; следующая - по кнопке «Продолжить лицевую» в панели переворота. Пауза оборота задаётся отдельно - при перевороте."><input type="checkbox" id="mFrChunk"> Пауза лицевой каждые</label> <select id="mFrChunkN"><option>3</option><option>5</option><option value="c">своё…</option></select> <input type="number" id="mFrChunkC" min="1" max="50" value="4" style="width:56px;display:none"> листов</div>
     <div class="note" id="mDupNote" style="margin-top:8px;display:none"></div>
     <div class="note" id="mTetNote" style="margin-top:8px;display:none">🧵 Раскладка под сшивание: удобнее печатать <b>по тетрадям</b> — лица одной тетради → переворот → её обороты → остановиться или следующая тетрадь. <button class="btn" id="mTetGo" type="button">Печатать по тетрадям…</button></div>
-    <div class="qset"><label title="DEVMODE PrintQuality: высокое (-4) / стандартное (-3)"><input type="checkbox" id="mHQ"> Высокое качество</label><label title="DEVMODE Color=1, лист уходит в оттенках серого; сборка не меняется"><input type="checkbox" id="mMono"> Ч/б (без цветных чернил)</label><span class="hint">только для этой печати</span><label title="t384: screentone dots to continuous gray before scale (Samsung laser). Rebuild required. Off by default (Canon)." id="mDsLab"><input type="checkbox" id="mDescreen"> Сглаживать скринтоны</label><span class="cnote">то же, что в «Постобработка»</span></div>
+    <div class="ohint" id="mDrvNote">Качество и ч/б — из «Настроек принтера».</div>
     <div class="row" style="margin-top:14px"><label>Только проверка (dry-run, без печати)</label><label class="switch"><input type="checkbox" id="mDry"><i></i></label></div>
     <div class="acts"><button class="btn" id="mCancel">Отмена</button><button class="btn primary" id="mOk">Печатать</button></div>
   </div>
@@ -1392,9 +1422,12 @@ setInterval(()=>{if(!document.hidden)pollQ()},5000);pollQ();
   const d=document.createElement('div');d.id='jobsPanel';document.body.appendChild(d);
   if(localStorage.getItem('mp_jobs_min')==='1')d.classList.add('min');
   const KIND={download:'загрузка',print:'печать',run:'загрузка',update:'обновление',build:'сборка',merge:'склейка',layout:'раскладка',cover:'обложка',upscale:'апскейл',process:'обработка'};
+  const RES={gpu:'видеокарта',cpu:'процессор',light:'фон'};
+  const resTxt=t=>((t.resources||[]).map(x=>RES[x]||x).join(' + '));
   const pct=p=>p&&p.total?Math.round(100*p.done/p.total):0;
   const row=(t,isQ)=>{const p=isQ?(t.progress||{}):t,pc=pct(p),thr=(t.threads||[]);
-    return `<div class="jb"><div class="jt"><b title="${esc(t.title||'')}">${esc(t.title||KIND[t.kind]||t.kind)}</b><span>${isQ?esc(t.state_label||''):(t.stage==='queued'?'в очереди обработки':'идёт')}${t.position?' · №'+t.position:''}</span></div>
+    const where=isQ?esc(t.state_label||''):(t.stage==='queued'?'в очереди обработки':('идёт'+(resTxt(t)?' · '+resTxt(t):'')));
+    return `<div class="jb"><div class="jt"><b title="${esc(t.title||'')}">${esc(t.title||KIND[t.kind]||t.kind)}</b><span>${where}${t.position?' · №'+t.position:''}</span></div>
       ${(isQ&&t.state!=='running')?'':`<div class="pb"><i style="width:${pc}%"></i></div>`}
       <div class="jm">${esc(KIND[t.kind]||t.kind)}${p.stage&&p.stage!=='queued'?' · '+esc(p.stage):''}${p.total?` · ${p.done}/${p.total} (${pc}%)`:''}${p.ch_n?` · глава ${p.ch_i}/${p.ch_n}${p.ch_label?' '+esc(p.ch_label):''}`:''}${t.running_s!=null?` · ${t.running_s} с`:''}${t.stopping?' · останавливается…':''}</div>
       ${thr.map(x=>`<div class="jm">поток ${esc(String(x.name||''))}: ${x.done||0}/${x.total||0}${x.sheet?' · лист '+x.sheet:' · ждёт'}</div><div class="pb"><i style="width:${pct(x)}%"></i></div>`).join('')}
@@ -1417,9 +1450,9 @@ async function buildMany(names,pid){if(busy||!names.length)return;busy=true;
   catch(e){toast('Не собрал: '+e.message,true)}finally{busy=false}}
 $('when').onchange=()=>{const at=$('when').value==='at';$('whenAt').style.display=at?'':'none';
   if(at&&!$('whenAt').value){const d=new Date(Date.now()+3600e3);d.setMinutes(0,0,0);$('whenAt').value=new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,16)}
-  $('run').textContent=$('when').value==='now'?'Скачать и собрать':'В очередь'};
+  $('run').textContent=$('when').value==='now'?'Скачать':'В очередь'};
 function startOpt(){const m=$('when').value;if(m==='at'&&!$('whenAt').value)throw new Error('укажите дату и время старта');
-  return{start:m==='at'?{mode:'at',at:$('whenAt').value}:{mode:m},print_after:$('printAfter').checked,printer:selPrinter()}}
+  return{start:m==='at'?{mode:'at',at:$('whenAt').value}:{mode:m},print_after:false,printer:selPrinter()}}
 function queuedToast(r0){pollQ();toast(`В очереди: ${r0.title} — ${r0.state_label}${r0.not_before?' на '+fmtD(r0.not_before):''}${r0.position?', впереди '+r0.position:''}${r0.print_task?'. Печать после — с вашим подтверждением':''}`)}
 function stopRes(r){if(r&&(r.error==='paused'||r.error==='cancelled')){$('steps').classList.remove('on');toast((r.error==='paused'?'Пауза: ':'Отменено: ')+(r.message||'')+' — см. «Очередь»',true);return true}return false}
 /* чекбоксы тома/проекта: все / часть (indeterminate) / ни одной из видимых глав */
@@ -1522,21 +1555,19 @@ function showNotice(){
     bindAuthCard('a',a,()=>{const r=notice&&notice.retry,f=notice&&notice.retryFn;notice=null;showNotice();
       if(f)f();else if(r){$('url').value=r.url;parsedFor=r.url;$('chap').value=r.chapter||'';$('vol').value=r.volume||'';$('run').click()}});
   } else if(notice.type==='plan'){
-    const r=notice.r,vols=(r.plan&&r.plan.volumes)||[],merge=$('mergeVol').checked;
+    const r=notice.r,vols=(r.plan&&r.plan.volumes)||[];
     n.className='notice on plan';
     n.innerHTML=`<div class="nhead"><div class="nicon">📚</div><div><h3>${vols.length?'Том '+esc(vols.join(', ')):'Несколько глав'}${notice.chapter?' · главы '+esc(notice.chapter):''}</h3>
-      <p>${esc(r.site)} · проверил список глав и страниц${notice.have?`; ${notice.have===notice.pages?'всё уже скачано — соберу без скачивания':'часть страниц уже скачана, докачаю остальное'}`:'; ещё ничего не скачано'}.</p></div></div>
-     <div class="nbody"><div class="plannums"><div><b>${r.chapters.length}</b><span>глав</span></div><div><b>~${notice.pages}</b><span>страниц</span></div>
-       <div><b>~${Math.ceil(notice.pages/2)+(merge?1:0)}</b><span>листов A4${merge?' в склейке':''}</span></div>${notice.have?`<div><b>${notice.have}</b><span>уже скачано</span></div>`:''}</div>
+      <p>${esc(r.site)} · проверил список глав и страниц${notice.have?`; ${notice.have===notice.pages?'всё уже скачано':'часть страниц уже скачана, докачаю остальное'}`:'; ещё ничего не скачано'}.</p></div></div>
+     <div class="nbody"><div class="plannums"><div><b>${r.chapters.length}</b><span>глав</span></div><div><b>~${notice.pages}</b><span>страниц</span></div>${notice.have?`<div><b>${notice.have}</b><span>уже скачано</span></div>`:''}</div>
       <div class="planlist">${r.chapters.map(c=>`${esc(c.chapter)} — ${c.pages??'?'} стр.${c.status!=='probe'?' · '+esc(c.message||c.status):''}`).join('<br>')}</div>
-      <label class="mvol" style="margin-bottom:10px"><input type="checkbox" id="planMerge" ${merge?'checked':''}> склеить ${vols.length>1?'каждый том':'том'} в одну сборку с обложкой «Том N»</label>
+      <p class="meta">Только картинки в downloads. Апскейл, конвейер и раскладка отсюда не запускаются.</p>
       <div class="nacts"><button class="btn primary" id="planGo">Скачать ${r.chapters.length} ${plural(r.chapters.length,'главу','главы','глав')}</button><button class="btn" id="planNo">Отмена</button></div></div>`;
-    $('planMerge').onchange=()=>{$('mergeVol').checked=$('planMerge').checked;$('mergeVol').onchange();showNotice()};
     $('planNo').onclick=()=>{notice=null;showNotice()};
     $('planGo').onclick=()=>{const p=notice;notice=null;showNotice();$('url').value=p.url;parsedFor=p.url;$('chap').value=p.chapter||'';$('vol').value=p.volume||'';planOk=true;$('run').click()};
   } else if(notice.type==='upd'){
     const P=notice.plan,S=notice.sel,sm=updSummary(P,S),rows=P.volumes.filter(V=>V.new||V.bundle_action||V.paid);
-    const act=V=>V.bundle_action==='build'?'<span class="b-build">соберётся</span>':V.bundle_action==='rebuild'?'<span class="b-rebuild">пересоберётся</span>':V.bundle_exists?'<span class="muted">актуальна</span>':'<span class="muted">—</span>';
+    const act=V=>V.bundle_exists?'<span class="muted">есть, не трогаем</span>':'<span class="muted">не в этом шаге</span>';
     n.className='notice on plan';
     n.innerHTML=`<div class="nhead"><div class="nicon">⟳</div><div><h3>${esc(P.title)}: новых глав ${sm.n}${sm.vols.length?` (${sm.vols.length>1?'тома':'том'} ${esc(sm.vols.join(', '))})`:''}</h3>
       <p>${esc(P.url)} · на сайте ${P.listing_total} гл.${P.listing_full?'':' (список неполный)'}, скачано ${P.have_total}, всего новых ${P.new_total}${P.unavailable.length?`, недоступно ${P.unavailable.length} (платные/донат)`:''}</p></div></div>
@@ -1546,9 +1577,9 @@ function showNotice(){
       ${rows.length?`<div class="uwrap"><table class="utab"><tr><th><input type="checkbox" id="uAll" ${rows.every(V=>S.has(V.volume))?'checked':''}></th><th>Том</th><th>на сайте</th><th>скачано</th><th>новых</th><th>~стр.</th><th>склейка тома</th></tr>
         ${rows.map(V=>`<tr class="${S.has(V.volume)?'':'off'}"><td><input type="checkbox" class="uv" data-v="${esc(V.volume)}" ${S.has(V.volume)?'checked':''}></td><td><b>${V.volume==='—'?'без тома':'Том '+esc(V.volume)}</b></td>
           <td>${V.total}</td><td>${V.have}</td><td>${V.new}${V.paid?` <span class="muted">+${V.paid} платн.</span>`:''}</td><td>${V.pages_est||'—'}</td><td>${act(V)}</td></tr>`).join('')}</table></div>`
-        :`<p>Всё уже скачано, склейки томов актуальны.${(P.unbuilt||[]).length?` Не собрано в A4: ${P.unbuilt.length} — «Докачать и собрать» соберёт.`:''}</p>`}
-      <p class="meta" style="margin-bottom:10px">${sm.reb.length?`Пересоберутся/соберутся склейки томов: ${esc(sm.reb.map(V=>V.volume).join(', '))}. Прежняя склейка с другим составом глав не удаляется — переезжает в <code>_versions</code>.`:'Склейки томов не меняются.'} Уже скачанное повторно не качается. Направление: ${esc(dirNote())}.</p>
-      <div class="nacts"><button class="btn primary" id="uGo" ${sm.n||sm.reb.length||(P.unbuilt||[]).length?'':'disabled'}>Докачать и собрать${sm.n?` (${sm.n} ${plural(sm.n,'глава','главы','глав')})`:''}${(P.unbuilt||[]).length?` · собрать A4: ${P.unbuilt.length}`:''}</button><button class="btn" id="uNo">Отмена</button></div></div>`;
+        :`<p>Новых глав нет. Склейка и раскладка отсюда не запускаются.</p>`}
+      <p class="meta" style="margin-bottom:10px">Качаются только новые страницы. Апскейл, конвейер и раскладка — отдельные шаги. Уже скачанное повторно не качается.</p>
+      <div class="nacts"><button class="btn primary" id="uGo" ${sm.n?'':'disabled'}>Докачать${sm.n?` (${sm.n} ${plural(sm.n,'глава','главы','глав')})`:''}</button><button class="btn" id="uNo">Отмена</button></div></div>`;
     n.querySelectorAll('.uv').forEach(e=>e.onchange=()=>{e.checked?S.add(e.dataset.v):S.delete(e.dataset.v);showNotice()});
     if($('uAll'))$('uAll').onchange=()=>{rows.forEach(V=>$('uAll').checked?S.add(V.volume):S.delete(V.volume));showNotice()};
     $('uNo').onclick=()=>{notice=null;showNotice()};
@@ -1622,24 +1653,48 @@ function findNode(kind,id,proj){for(const p of D.tree){if(kind==='project'&&p.id
 function renameDlg(kind,id,proj){const L={project:'проект',volume:'том',chapter:'главу',bundle:'склейку'}[kind];
   promptDlg('Переименовать '+L,'Новое название',findNode(kind,id,proj),async t=>{await api('/api/library/rename',{kind,id,title:t,project:proj});await loadList();if(cur===id&&C)await openChapter(cur,true)})}
 $('newProj').onclick=()=>newProjectDlg();
-/* t285: «Обработать» - окно со ссылкой; поля (ссылка, том, глава, склеить том, старт, печать после) живут в скрытом #procHold
-   и на время окна переезжают в него, запуск - прежним механизмом (#run -> разбор ссылки, план глав, /api/run, очередь).
-   Новый пустой проект без загрузки - кнопка «+» (#newProj) в списке тайтлов. */
+/* Скачивание: окно со ссылкой. Поля живут в скрытом #procHold и на время окна переезжают в него.
+   Запуск — #run -> /api/run, очередь. Сборка и обработка отсюда не стартуют.
+   «Обработка» — openProcMenu: только апскейл или конвейер по уже скачанным главам. */
 let procOpen=false;
 function procBack(){if(!procOpen)return;procOpen=false;const h=$('procHold');if(!h)return;
   const url=$('url'),ex=$('procExtra'),pr=$('parsed'),run=$('run');
   [url,ex,pr].forEach(e=>{if(e&&e.parentNode!==h)h.insertBefore(e,run)})}
 function procDlg(){
-  dlg(`<h3>Обработать ссылку</h3>
+  dlg(`<h3>Скачать</h3>
     <div class="field"><label>Ссылка на тайтл или главу</label><div id="procUrlSlot"></div><div id="procParsedSlot" style="margin-top:6px"></div></div>
-    <details id="procMore" style="margin-top:10px"><summary style="cursor:pointer;color:var(--muted)">Параметры: том, глава, склеить том, старт, печать после</summary><div id="procExtraSlot" style="margin-top:8px"></div></details>
-    <p class="meta" style="margin-top:10px">Ссылка на главу — том и глава подставятся сами. Ссылка на тайтл — следующий шаг предложит выбрать главы. Загрузка и сборка идут через очередь, печать — только по вашей кнопке.</p>`,async()=>{
+    <details id="procMore" style="margin-top:10px"><summary style="cursor:pointer;color:var(--muted)">Том, глава, когда начать</summary><div id="procExtraSlot" style="margin-top:8px"></div></details>
+    <p class="meta" style="margin-top:10px">Только картинки в downloads, как на сайте. Апскейл, конвейер и раскладка не запускаются. Ссылка на главу — том и глава подставятся сами.</p>`,async()=>{
       const u=$('url').value.trim();if(!u)throw new Error('вставьте ссылку');
+      if($('mergeVol'))$('mergeVol').checked=false;
+      if($('printAfter'))$('printAfter').checked=false;
       procBack();setTimeout(()=>$('run').click(),0)});
-  $('dlg2').classList.add('wide');$('d2o').textContent='Обработать';
+  $('dlg2').classList.add('wide');$('d2o').textContent='Скачать';
   $('procUrlSlot').appendChild($('url'));$('procParsedSlot').appendChild($('parsed'));$('procExtraSlot').appendChild($('procExtra'));
+  if($('mergeVol'))$('mergeVol').closest('label').style.display='none';
+  if($('printAfter'))$('printAfter').closest('label').style.display='none';
   procOpen=true;if($('vol').value||$('chap').value)$('procMore').open=true;
   const u=$('url');u.style.width='100%';u.focus();u.select&&u.select()}
+function openProcMenu(){
+  if(cur){PMODE='proc';localStorage.setItem('mp_pmode','proc');pmApply();return}
+  const names=cur?[cur]:(typeof pickedCh==='function'?pickedCh():[]);
+  const who=names.length?names.slice(0,12).map(esc).join(', ')+(names.length>12?'…':''):'Сначала откройте главу или отметьте главы в библиотеке.';
+  dlg(`<h3>Обработка</h3>
+    <p>Только страницы, которые уже скачаны. Отсюда ничего не качается и листы не собираются.</p>
+    <p class="meta">${who}</p>
+    <div class="nacts" style="margin-top:8px">
+      <button type="button" class="btn primary" id="procLegacy" ${names.length?'':'disabled'}>Апскейл (старый движок)</button>
+      <button type="button" class="btn primary" id="procPipe" ${names.length?'':'disabled'}>Конвейер</button>
+    </div>
+    <p class="meta" style="margin-top:10px">Апскейл — Real-ESRGAN, режимы главы (1,5×, 2×, доводка). Конвейер — шаги выбранного пресета (сглаживание, 4×, кривая) в кеш, без раскладки. Пресет задаётся в панели главы. Ту же очередь страниц можно считать на втором компьютере: python -m print_layout.worker, общая папка кеша.</p>`,async()=>{});
+  $('d2o').textContent='Закрыть';
+  if($('procLegacy'))$('procLegacy').onclick=async()=>{
+    try{for(const n of names)await api('/api/upscale',{name:n,op:'run',scope:'chapter'});
+      toast('Апскейл поставлен: '+names.length+' гл.');$('modal2').classList.remove('on')}catch(e){toast(e.message,true)}};
+  if($('procPipe'))$('procPipe').onclick=async()=>{
+    try{const r=await api('/api/pipeline',{op:'proc_start',chapters:names,from_scratch:false,confirm:false});
+      toast(r.already?'Обработка уже идёт':('Конвейер: '+(r.total||0)+' стр.'));$('modal2').classList.remove('on');schedProcStatus(300)}catch(e){toast(e.message,true)}}
+}
 $('urlProc').onclick=procDlg;
 $('dlg2').addEventListener('keydown',e=>{if(procOpen&&e.key==='Enter'&&e.target.tagName!=='TEXTAREA'){e.stopPropagation();e.preventDefault();$('d2o').click()}},true);
 new MutationObserver(()=>{if(procOpen&&!$('modal2').classList.contains('on'))procBack()}).observe($('modal2'),{attributes:true,attributeFilter:['class']});
@@ -1711,10 +1766,9 @@ $('moveBtn').onclick=()=>{const names=pickedCh();if(!names.length)return;
   $('mvP').onchange=fillV;$('mvV').onchange=()=>{$('mvNewV').style.display=$('mvV').value==='__new'?'':'none'};
   const first=names[0],pr=D.tree.find(p=>p.volumes.some(v=>v.chapters.some(c=>c.name===first))||p.chapters.some(c=>c.name===first));if(pr)$('mvP').value=pr.id;fillV()};
 $('mergeBtn').onclick=async()=>{const names=pickedCh();if(names.length<2||busy)return;busy=true;selbar();
-  try{const {job,bundle}=await api('/api/merge',{chapters:names,...opts(),cover_page:null});toast(`Склеиваю ${names.length} гл. → ${bundle.title}`);
-    const j=await waitJob(job);if(j.result.error)throw new Error(j.result.message||j.result.error);
+  try{const {bundle}=await api('/api/merge',{chapters:names});
     picked.clear();await loadList();await openChapter(bundle.id);
-    if(bundle.warnings&&bundle.warnings.length)toast('Склейка готова. Внимание: '+bundle.warnings.join('; '));else toast('Склейка готова: '+bundle.title)}
+    toast(`Склейка «${bundle.title}» создана. Листы соберите отдельно: раскладка справа.`)}
   catch(e){toast('Не склеил: '+e.message,true)}finally{busy=false;selbar();summary()}};
 
 /* после печати/отметок: перечитать главу, сохранив режим раскладки, вид и выбор */
@@ -1761,10 +1815,19 @@ function layJumpSync(){const rail=$('layJump');if(!rail)return;
   if(!C||!C.built||C.pagesView||C.draftMissing||!(C.sheet_list&&C.sheet_list.length)||(typeof LEAFV!=='undefined'&&LEAFV)){hide();return}
   const sheets=C.sheet_list, imp=(typeof impVal==='function'&&impVal())||(C.options&&C.options.imposition)||'';
   let marks=[];
-  if(imp==='saddle'){
-    const S=Math.max(1,+((C.options&&C.options.signature_sheets)||5)), nLeaf=Math.ceil(Math.max(...sheets.map(s=>s.index))/2), nTet=Math.floor((nLeaf-1)/S)+1;
-    for(let t=1;t<=nTet;t++){const leaf=(t-1)*S+1, side=2*leaf-1; let i=sheets.findIndex(s=>s.index===side); if(i<0)i=sheets.findIndex(s=>Math.ceil(s.index/2)===leaf); if(i<0)continue;
-      marks.push({i,label:'Тетр. '+t+'/'+nTet})}
+  if(imp==='saddle'||imp==='fuji'){
+    if(sheets.some(s=>s.sig)){
+      const seen=new Set();
+      sheets.forEach((s,i)=>{
+        if(!s.sig||s.index%2===0||seen.has(s.sig.t))return;
+        seen.add(s.sig.t);
+        marks.push({i,label:s.sig.paste?(s.sig.t===1?'Наклейка · начало':'Наклейка · конец'):('Тетр. '+s.sig.t)});
+      });
+    }else{
+      const S=Math.max(1,+((C.options&&C.options.signature_sheets)||5)), nLeaf=Math.ceil(Math.max(...sheets.map(s=>s.index))/2), nTet=Math.floor((nLeaf-1)/S)+1;
+      for(let t=1;t<=nTet;t++){const leaf=(t-1)*S+1, side=2*leaf-1; let i=sheets.findIndex(s=>s.index===side); if(i<0)i=sheets.findIndex(s=>Math.ceil(s.index/2)===leaf); if(i<0)continue;
+        marks.push({i,label:'Тетр. '+t+'/'+nTet})}
+    }
   }else{
     const step=sheets.length>48?Math.ceil(sheets.length/48):1;
     sheets.forEach((s,i)=>{if(i%step===0||i===sheets.length-1)marks.push({i,label:'Лист '+s.index})});
@@ -1784,24 +1847,34 @@ function layJumpHighlight(){const rail=$('layJump'),main=document.querySelector(
   rail.querySelectorAll('button').forEach(b=>b.classList.toggle('cur',b.dataset.i===best));
 }
 
+function bundleCaption(b){
+  b=b||{};
+  const parts=[];
+  const title=b.project_title||b.title||'';
+  if(title)parts.push(title);
+  if(b.volume)parts.push('том '+b.volume);
+  if(b.chapter_range)parts.push('гл. '+b.chapter_range);
+  else if(b.chapters&&b.chapters.length)parts.push(b.chapters.length+' гл.');
+  return parts.join(' · ');
+}
 function render(){
   $('empty').style.display=C||notice?'none':'block';
   if(!C)return;
-  $('title').textContent=C.source.title||C.name;
-  $('subtitle').textContent=C.kind==='bundle'?`${C.bundle.code?C.bundle.code+' · ':''}склейка · ${C.bundle.chapters.length} гл. (${C.bundle.chapters.join(' + ')}) · ${ST[C.status]}${C.built_at?' · собрана '+C.built_at:''}`:`${C.name} · ${C.source.site} · ${ST[C.status]}${C.built_at?' · собрана '+C.built_at:''}`;
+  $('title').textContent=C.kind==='bundle'?(bundleCaption(C.bundle)||C.source.title||C.name):(C.source.title||C.name);
+  $('subtitle').textContent=C.kind==='bundle'?`${ST[C.status]}${C.built_at?' · собрана '+C.built_at:''}`:`${C.name} · ${C.source.site} · ${ST[C.status]}${C.built_at?' · собрана '+C.built_at:''}`;
   if(VIEW==='draft')$('subtitle').textContent+=' · ЧЕРНОВИК (одна сторона, сшивка по центру)';
   renderReadWarn();
   const g=$('grid');
   if(C.draftMissing){g.innerHTML=C0.built?`<div class="empty"><b>Черновик ещё не собран</b><br>Одна сторона листа, тетради по ${$('dsig').value} л., сшивка ниткой по сгибу. Обычная сборка не изменится.<br><button class="btn primary" onclick="rebuild()">Собрать черновик</button></div>`:`<div class="empty"><b>Глава скачана, но не собрана</b><br><button class="btn primary" onclick="rebuild()">Собрать черновик</button></div>`}
-  else if(C.pagesView){const EX=new Set(C0&&C0.excluded||[]),pv=C.page_views||[],WD=C.page_wide||[];
-    g.innerHTML=pv.length?`<div class="exbar"><span>Выбрано: <b id="exN">${PSEL.size}</b> · исключено: <b>${EX.size}</b> из ${pv.length}</span><span class="sp"></span><span class="cnote">клик — выбрать, Shift+клик — диапазон</span><button class="btn" id="exAll">Все</button><button class="btn" id="exNone">Снять выбор</button><button class="btn" id="exDo">Исключить</button><button class="btn" id="exUndo">Вернуть</button><button class="btn" id="exSplit" title="разрезать выбранную страницу (разворот) пополам на 2 страницы">✂ Разделить…</button><button class="btn" id="exCand" title="все широкие страницы (развороты) главы/тома/тайтла с миниатюрами и подсказкой по линии деления — разделить пачкой">🔎 Кандидаты на деление${WD.some(Boolean)?' ('+WD.filter(Boolean).length+')':''}</button><button class="btn" id="exDel" title="убрать картинку из главы совсем: файл уходит в подпапку _deleted/, его можно вернуть">Удалить…</button>${(C0&&C0.deleted)?`<button class="btn" id="exTrash" title="удалённые страницы (лежат в _deleted/) — можно вернуть">Удалённые (${C0.deleted})</button>`:''}<span style="width:10px"></span><select id="rbMode" title="раскладка, в которой печатались листы">${IMP_RB.map(([v,t])=>`<option value="${v}"${v===RBMODE?' selected':''}>${t}</option>`).join('')}</select><button class="btn" id="rbPg" title="выбранные страницы плохо напечатались — перепечатать их целыми листами">⚠ Перепечатать плохие…</button></div>`+pv.map((u,i)=>`<div class="sheet pg${PSEL.has(i+1)?' on':''}${EX.has(i+1)?' ex':''}${WD[i]?' wide':''}" data-p="${i+1}"><div class="chk"></div>${EX.has(i+1)?'<div class="xbadge">исключена</div>':''}<div class="paper portrait">${WD[i]?'<div class="wbadge">разворот</div>':''}<button class="pview" data-pv="${i+1}" title="посмотреть страницу крупно (стрелки ← → листают, Esc — закрыть; двойной клик по карточке — то же)">🔍 Крупно</button><button class="psplit" data-ps="${i+1}" title="разрезать эту страницу пополам на 2 страницы (оригинал сохранится в _deleted/)">✂ Разделить</button><button class="pdel" data-pd="${i+1}" title="убрать эту картинку из главы совсем (файл уйдёт в _deleted/)">Удалить</button><img src="${u}" loading="lazy" alt="стр. ${i+1}"></div><div class="cap"><b>стр. ${i+1}</b>${EX.has(i+1)?'<span>не идёт в сборку</span>':''}${pipePageSel(i)}</div></div>`).join(''):'<div class="empty"><b>Нет страниц</b></div>';
+  else if(C.pagesView){const EX=new Set(C0&&C0.excluded||[]),pv=C.page_views||[],WD=C.page_wide||[],KINDS=(C0&&C0.page_kinds)||[],EXI=KINDS.map((k,i)=>k==='extra'?i+1:0).filter(Boolean);
+    g.innerHTML=pv.length?`<div class="exbar"><span>Выбрано: <b id="exN">${PSEL.size}</b> · исключено: <b>${EX.size}</b> из ${pv.length}</span><span class="sp"></span><span class="cnote">клик — выбрать, Shift+клик — диапазон</span><button class="btn" id="exAll">Все</button><button class="btn" id="exNone">Снять выбор</button><button class="btn" id="exDo">Исключить</button><button class="btn" id="exUndo">Вернуть</button><button class="btn" id="exSplit" title="разрезать выбранную страницу (разворот) пополам на 2 страницы">✂ Разделить…</button><button class="btn" id="exCand" title="все широкие страницы (развороты) главы/тома/тайтла с миниатюрами и подсказкой по линии деления — разделить пачкой">🔎 Кандидаты на деление${WD.some(Boolean)?' ('+WD.filter(Boolean).length+')':''}</button><button class="btn" id="exDel" title="убрать картинку из главы совсем: файл уходит в подпапку _deleted/, его можно вернуть">Удалить…</button>${(C0&&C0.deleted)?`<button class="btn" id="exTrash" title="удалённые страницы (лежат в _deleted/) — можно вернуть">Удалённые (${C0.deleted})</button>`:''}${(C0&&C0.kind==='bundle')?'<button class="btn" id="exAdd" title="Добавить страницу в конец. Не как иллюстрация на пустое место: обычная страница, её можно исключить, разделить, удалить и передвинуть среди добавленных. Число не ограничено.">＋ Страница</button>':''}<span style="width:10px"></span><select id="rbMode" title="раскладка, в которой печатались листы">${IMP_RB.map(([v,t])=>`<option value="${v}"${v===RBMODE?' selected':''}>${t}</option>`).join('')}</select><button class="btn" id="rbPg" title="выбранные страницы плохо напечатались — перепечатать их целыми листами">⚠ Перепечатать плохие…</button></div>`+pv.map((u,i)=>`<div class="sheet pg${PSEL.has(i+1)?' on':''}${EX.has(i+1)?' ex':''}${WD[i]?' wide':''}" data-p="${i+1}"><div class="chk"></div>${EX.has(i+1)?'<div class="xbadge">исключена</div>':''}<div class="paper portrait">${WD[i]?'<div class="wbadge">разворот</div>':''}<button class="pview" data-pv="${i+1}" title="посмотреть страницу крупно (стрелки ← → листают, Esc — закрыть; двойной клик по карточке — то же)">🔍 Крупно</button><button class="psplit" data-ps="${i+1}" title="разрезать эту страницу пополам на 2 страницы (оригинал сохранится в _deleted/)">✂ Разделить</button><button class="pdel" data-pd="${i+1}" title="убрать эту картинку из главы совсем (файл уйдёт в _deleted/)">Удалить</button><img src="${u}" loading="lazy" alt="стр. ${i+1}"></div><div class="cap"><b>стр. ${i+1}</b>${KINDS[i]==='extra'?('<button type="button" class="pmv" data-mu="'+(i+1)+'" '+(EXI.indexOf(i+1)>0?'':'disabled')+' title="раньше среди добавленных">↑</button><button type="button" class="pmv" data-md="'+(i+1)+'" '+(EXI.indexOf(i+1)>=0&&EXI.indexOf(i+1)<EXI.length-1?'':'disabled')+' title="позже среди добавленных">↓</button><span class="xadd">добавлена</span>'):''}${EX.has(i+1)?'<span>не идёт в сборку</span>':''}${pipePageSel(i)}</div></div>`).join(''):'<div class="empty"><b>Нет страниц</b></div>';
     g.querySelectorAll('.sheet.pg').forEach(e=>e.onclick=ev=>{const n=+e.dataset.p;
       if(ev.shiftKey&&PLAST){const [a,b]=[Math.min(PLAST,n),Math.max(PLAST,n)],on=!PSEL.has(n)||PSEL.has(PLAST);for(let x=a;x<=b;x++)on?PSEL.add(x):PSEL.delete(x)}
       else PSEL.has(n)?PSEL.delete(n):PSEL.add(n);
       PLAST=n;g.querySelectorAll('.sheet.pg').forEach(c=>c.classList.toggle('on',PSEL.has(+c.dataset.p)));$('exN').textContent=PSEL.size});
     if(pv.length){$('exAll').onclick=()=>{pv.forEach((_,i)=>PSEL.add(i+1));render()};$('exNone').onclick=()=>{PSEL.clear();PLAST=null;render()};
       $('exDo').onclick=()=>setExcluded('exclude');$('exSplit').onclick=()=>splitPagesDlg([...PSEL]);$('exCand').onclick=()=>splitCandDlg('item');$('exDel').onclick=()=>delPagesDlg([...PSEL]);if($('exTrash'))$('exTrash').onclick=openPgDeleted;
-      g.querySelectorAll('.pview').forEach(b=>b.onclick=ev=>{ev.stopPropagation();openLbP(+b.dataset.pv-1)});g.querySelectorAll('.sheet.pg').forEach(e=>e.ondblclick=ev=>{if(ev.target.closest('.psplit,.pdel,.pview'))return;ev.preventDefault();openLbP(+e.dataset.p-1)});g.querySelectorAll('.psplit').forEach(b=>b.onclick=ev=>{ev.stopPropagation();splitPagesDlg([+b.dataset.ps])});g.querySelectorAll('.pdel').forEach(b=>b.onclick=ev=>{ev.stopPropagation();delPagesDlg([+b.dataset.pd])});$('rbPg').onclick=()=>{RBMODE=$('rbMode').value;reprintBad()};$('exUndo').onclick=()=>setExcluded('restore');bindPipePage()}}
+      g.querySelectorAll('.pview').forEach(b=>b.onclick=ev=>{ev.stopPropagation();openLbP(+b.dataset.pv-1)});g.querySelectorAll('.sheet.pg').forEach(e=>e.ondblclick=ev=>{if(ev.target.closest('.psplit,.pdel,.pview,.pmv'))return;ev.preventDefault();openLbP(+e.dataset.p-1)});g.querySelectorAll('.psplit').forEach(b=>b.onclick=ev=>{ev.stopPropagation();splitPagesDlg([+b.dataset.ps])});g.querySelectorAll('.pdel').forEach(b=>b.onclick=ev=>{ev.stopPropagation();delPagesDlg([+b.dataset.pd])});g.querySelectorAll('.pmv').forEach(b=>b.onclick=ev=>{ev.stopPropagation();if(b.disabled)return;moveExtra(+(b.dataset.mu||b.dataset.md),b.dataset.mu?-1:1)});if($('exAdd'))$('exAdd').onclick=()=>addBundlePage();$('rbPg').onclick=()=>{RBMODE=$('rbMode').value;reprintBad()};$('exUndo').onclick=()=>setExcluded('restore');bindPipePage()}}
   else if(!C.built){g.innerHTML=`<div class="empty"><b>Глава скачана, но не собрана</b><br><button class="btn primary" onclick="rebuild()">Собрать A4</button></div>`}
   else g.innerHTML=C.sheet_list.map((s,i)=>{
     const w=(s.dpi||[]).some(d=>d<150)?'низкое разрешение':s.spreads.length?'разворот':'';
@@ -1851,6 +1924,9 @@ function steps(job){
   $('steps').classList.add('on');
   const order=['download','layout','done'],st=job.stage==='resolve'||job.stage==='queued'?'download':job.stage;
   const ix=order.indexOf(st);
+  const showLay=st==='layout'||job.kind==='layout'||job.kind==='build'||job.kind==='merge';
+  const layStep=document.querySelector('.step[data-s="layout"]');
+  if(layStep)layStep.style.display=showLay?'':'none';
   document.querySelectorAll('.step').forEach(e=>{const i=order.indexOf(e.dataset.s);
     e.className='step'+(i<ix||st==='done'?' done':i===ix?' active':'')});
   $('s-dl').textContent=job.ch_n?`Глава ${job.ch_i} из ${job.ch_n}`+(st==='download'&&job.total?` · стр. ${job.done}/${job.total}`:''):'Скачивание'+(st==='download'&&job.total?` ${job.done}/${job.total}`:'');
@@ -2002,14 +2078,14 @@ $('run').onclick=async()=>{
   const raw=$('url').value,url=normUrl(raw);if(!url)return;
   if(url!==raw.trim())$('url').value=url;
   if(!/^https:\/\//.test(url)){toast('Это не похоже на ссылку: '+raw.trim().slice(0,80),true);return}
-  const chapter=$('chap').value.trim(),volume=$('vol').value.trim(),merge=$('mergeVol').checked;
+  const chapter=$('chap').value.trim(),volume=$('vol').value.trim(),merge=false;
   const multi=(volume&&(!chapter||/[-,]/.test(chapter)))||/[-,]/.test(chapter)||/[-,]/.test(volume);
   if(multi&&!planOk){return planRun(url,chapter,volume)}
   planOk=false;
-  if(bg){try{queuedToast(await api('/api/run',{url,chapter,volume,merge_volume:merge,...opts(),...startOpt()}))}catch(e){toast('Ошибка: '+e.message,true)}return}
+  if(bg){try{queuedToast(await api('/api/run',{url,chapter,volume,merge_volume:merge,...startOpt()}))}catch(e){toast('Ошибка: '+e.message,true)}return}
   busy=true;
   try{
-    const r0=await api('/api/run',{url,chapter,volume,merge_volume:merge,...opts(),...startOpt()});
+    const r0=await api('/api/run',{url,chapter,volume,merge_volume:merge,...startOpt()});
     if(r0.state!=='running'){queuedToast(r0);return}
     const j=await waitJob(r0.job),r=j.result;pollQ();if(stopRes(r))return;
     const authCh=r.status==='auth_required'?(r.auth?r:r.chapters.find(c=>c.status==='auth_required')):null;
@@ -2026,8 +2102,8 @@ $('run').onclick=async()=>{
     else if(r.error&&!r.chapters.length){failSteps();
       let t=r.message||r.error;if(r.available)t+='\n'+r.available.slice(-15).map(a=>`${a.volume?'т. '+a.volume+' ':''}гл. ${a.chapter}${a.paid?' (платна)':''} ${a.title}`).join('\n');
       toast(t,true);}
-    else{const bad=r.chapters.filter(c=>c.status!=='ok'&&!(c.status==='downloaded'&&r.bundles));
-      if(bad.length)toast(bad.map(c=>`${c.chapter}: ${c.message||c.status}`).join('\n'),true);else toast('Готово: '+r.chapters.map(c=>`${c.chapter} — ${c.sheets} лист.${c.library?' → '+c.library.project_title+(c.library.volume_title?' / '+c.library.volume_title:''):''}`).join(', '));
+    else{const bad=r.chapters.filter(c=>c.status!=='ok'&&c.status!=='downloaded');
+      if(bad.length)toast(bad.map(c=>`${c.chapter}: ${c.message||c.status}`).join('\n'),true);else toast('Скачано: '+r.chapters.map(c=>`${c.chapter} — ${c.pages??'?'} стр.${c.library?' → '+c.library.project_title+(c.library.volume_title?' / '+c.library.volume_title:''):''}`).join(', '));
       notice=null;await loadList();
       if(r.bundles&&r.bundles.length){toast(`Скачано глав: ${r.chapters.length}. Склейка: `+r.bundles.map(b=>`${b.title} — ${b.sheets} лист.`).join(', '));await openChapter(r.bundles[0].id)}
       else{const last=r.chapters.filter(c=>c.pages).pop();if(last)await openChapter(last.chapter)}}
@@ -2079,7 +2155,7 @@ async function forceLayout(){
   if(!cur)return toast('Сначала выберите главу',true);
   if(impVal()==='pages')return toast('Сначала выберите раскладку — не «Одиночные страницы».',true);
   if(LAYLOCK)return toast('Нельзя пересобрать: '+LAYLOCK.reason,true);
-  if(!confirm('Пересобрать раскладку этой главы с текущими настройками?\n\nГотовая сборка из кеша не используется — листы соберутся заново.\nСтарая сборка уйдёт в корзину (print_out\\_trash) и не удалится.\n\nЕсли включён конвейер, сбросится кеш листов (раскладка, дизеринг, PDF).\nТяжёлая обработка страниц (descreen, апскейл, кривая) берётся из кеша и не пересчитывается.'))return;
+  if(!confirm('Пересобрать раскладку этой главы с текущими настройками?\n\nГотовая сборка из кеша не используется — листы соберутся заново.\nСтарая сборка уйдёт в корзину (print_out\\_trash) и не удалится.\n\nЕсли включён конвейер, сбросится кеш листов (раскладка, дизеринг, PDF).\nСтраницы (сглаживание, апскейл, кривая) берутся из кеша. Если их ещё нет — в лист идёт исходник. Считает их кнопка «Обработать».'))return;
   const b=$('layForce'); if(b)b.disabled=true;
   try{await loadLayout({force:true})}finally{layForceSync()}
 }
@@ -2095,13 +2171,18 @@ function layStateUi(r){const p=$('layStale');if(!p)return;LAYLOCK=r&&r.locked||n
   p.title='Сборка не пересобирается: '+LAYLOCK.reason+'. Обороты и допечатка должны совпасть с уже напечатанными лицами. Пересборка пойдёт сама, когда печать закончится/задание уйдёт из очереди.'+(LAYLOCK.stale?' Собрана '+(LAYLOCK.stale.built_code?'прежним кодом/настройками':'без версии кода')+'.':'')}
 let LK=null,laySeq=0,LAYT=null;
 function impVal(){return $('pimpo').value}
-function layoutBody(){const m=impVal();const ds=!!((PS&&PS.settings&&PS.settings.descreen)||($('mDescreen')&&$('mDescreen').checked));return{chapter:cur,...opts(),descreen:ds,...(m==='draft-saddle'?dOpts():{imposition:m})}}
+function isSewn(m){return m==='saddle'||m==='fuji'}
+function layoutBody(){const m=impVal();const body={chapter:cur,...opts(),...(m==='draft-saddle'?dOpts():{imposition:m})};
+  // Пока настройки принтера не прочитаны, галочку не шлём: иначе первая сборка пишется как «скринтоны выкл»,
+  // а следующая (после допечатки) — уже как «вкл», и готовые листы собираются заново.
+  if(PS&&PS.settings)body.descreen=!!PS.settings.descreen;return body}
 var PSEL=new Set(),PLAST=null;
 /* ---------- «Перепечатать плохие»: страницы -> целые бумажные листы текущей раскладки ---------- */
-var IMP_RB=[['normal','обычная'],['cut','под разрез'],['saddle','под сшивание']],RBMODE='normal';
+var IMP_RB=[['normal','обычная'],['cut','под разрез'],['saddle','под сшивание'],['fuji','Фудживание']],RBMODE='normal';
 function parseNums(t){const out=new Set();for(const part of String(t).split(/[\s,;]+/)){const m=part.match(/^(\d+)(?:-(\d+))?$/);if(!m)continue;const a=+m[1],b=m[2]?+m[2]:a;for(let x=Math.min(a,b);x<=Math.max(a,b);x++)out.add(x)}return[...out].sort((a,b)=>a-b)}
 async function reprintBad(){if(!cur||!C)return;
   if(VIEW==='draft')return toast('Черновик печатается одной стороной — перепечатайте листы обычной печатью',true);
+  if(!PS){try{await loadPS()}catch(e){}}
   let pages=C.pagesView?[...PSEL]:[...new Set([...(LEAFV?LVSEL:BADSEL),...((MK&&MK.k===LKK()&&MK.bad_pages)||[])])].sort((a,b)=>a-b);
   if(!pages.length){const t=prompt('Номера страниц, которые плохо напечатались (например: 3, 7-9):');if(!t)return;pages=parseNums(t);if(!pages.length)return toast('Не понял номера страниц',true)}
   let lk=LK,modeLbl='';
@@ -2122,7 +2203,7 @@ async function reprintBad(){if(!cur||!C)return;
     <div class="cnote" style="font-size:13px;line-height:1.4">Вставлять краем <b>${P.feed_digit}</b> вперёд (цифра с тестового листа). ${esc(P.instruction)}</div>
     ${(P.notes||[]).map(n=>`<div class="cnote" style="color:#ffb74d">${esc(n)}</div>`).join('')}
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="rbDry" checked ${D&&D.force_dry?'disabled':''}> только проверка (dry-run, ничего не отправлять)</label>`,
-  async()=>{const j=await api('/api/print/reprint-bad',{...B,op:'print',dry_run:$('rbDry').checked});
+  async()=>{const j=await api('/api/print/reprint-bad',{...B,op:'print',dry_run:$('rbDry').checked,...(await printDriverOpts())});
     toast((j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Лица отправлены, обороты — после переворота:\n')+j.plan.command);
     if(window.mpPrintbarPoll)mpPrintbarPoll();if(!j.plan.dry_run)loadFlip()})}
 async function setExcluded(action){if(!cur||!C0)return;if(!PSEL.size){toast('Сначала выберите страницы (клик, Shift+клик)',true);return}
@@ -2210,6 +2291,8 @@ async function splitCandDlg(scope,banner){
 $('upCand').onclick=()=>splitCandDlg('item');
 
 /* t321: «Удалить» - убрать картинку из главы полностью: файл уходит в <глава>/_deleted/ (не стирается), можно вернуть кнопкой «Удалённые» */
+function addBundlePage(){if(!(C0&&C0.kind==='bundle'))return toast('Добавить страницу можно в склейке',true);BCSLOT='page:add';const f=$('bcFile');if(!f)return;f.value='';f.click()}
+async function moveExtra(page,dir){try{await api('/api/bundle/extra',{name:cur,op:'move',page,dir});await openChapter(cur,true)}catch(e){toast(e.message,true)}}
 function delPagesDlg(list){if(!cur||!C0)return;list=[...new Set(list)].sort((a,b)=>a-b);if(!list.length){toast('Сначала выберите страницы (клик, Shift+клик)',true);return}
   const pv=C.page_views||[];
   dlg(`<h3>Удалить из главы: ${list.length} ${plural(list.length,'страница','страницы','страниц')}?</h3>
@@ -2223,7 +2306,7 @@ async function openPgDeleted(){if(!cur)return;let r;try{r=await api('/api/pages/
   if(!r.items.length){toast('Удалённых страниц нет');return}
   dlg(`<h3>Удалённые страницы главы — ${r.items.length} ${plural(r.items.length,'страница','страницы','страниц')}</h3>
     <div class="cnote">Отметьте страницы, которые вернуть в главу (под прежними именами).</div>
-    <div class="trlist">${r.items.map((x,i)=>`<label><input type="checkbox" data-ti="${i}" checked><img src="${esc(x.thumb)}" alt=""><span><b>${esc(x.name)}</b>${r.items.some(y=>y.chapter!==x.chapter)?' · '+esc(x.chapter):''}<br><span class="cnote">удалена ${esc((x.at||'').replace('T',' '))}${x.was_excluded?' · была исключена':''}${x.split_parts&&x.split_parts.length?' · разделена на '+esc(x.split_parts.join(', ')):''}</span></span></label>`).join('')}</div>`,
+    <div class="trlist">${r.items.map((x,i)=>`<label><input type="checkbox" data-ti="${i}" checked><img src="${esc(x.thumb)}" alt=""><span><b>${esc(x.name)}</b>${String(x.chapter||'').startsWith('xextra-')?' · добавленная':(r.items.some(y=>y.chapter!==x.chapter)?' · '+esc(x.chapter):'')}<br><span class="cnote">удалена ${esc((x.at||'').replace('T',' '))}${x.was_excluded?' · была исключена':''}${x.split_parts&&x.split_parts.length?' · разделена на '+esc(x.split_parts.join(', ')):''}</span></span></label>`).join('')}</div>`,
     async()=>{const pick=[...$('dlg2').querySelectorAll('[data-ti]')].filter(c=>c.checked).map(c=>({chapter:r.items[+c.dataset.ti].chapter,name:r.items[+c.dataset.ti].name}));
       if(!pick.length)throw new Error('Ничего не отмечено');
       let q;try{q=await api('/api/pages/restore',{chapter:cur,items:pick})}catch(e){throw new Error('Не возвращено: '+e.message)}
@@ -2236,10 +2319,11 @@ let PIPE={active_preset:null,presets:[],page_overrides:{}};
 function pipePageKey(i){const files=(C0&&C0.page_files)||[];const ch=(C0&&C0.name)||cur;return ch&&files[i]?ch+'/'+files[i]:'';}
 function pipePageSel(i){const key=pipePageKey(i);const cur=key&&PIPE.page_overrides[key]||'';
   const opts=['<option value="">как у главы</option>'].concat((PIPE.presets||[]).map(p=>`<option value="${p.id}"${cur===p.id?' selected':''}>${esc(p.label)}</option>`));
-  return `<div class="pipepg" onclick="event.stopPropagation()"><select data-pk="${esc(key)}" title="пресет этой страницы">${opts.join('')}</select><button type="button" class="btn pprnt" data-pk="${esc(key)}" data-pi="${i+1}" title="собрать эту страницу выбранным пресетом (без печати)">перепечатать</button></div>`;}
+  return `<div class="pipepg" onclick="event.stopPropagation()"><select data-pk="${esc(key)}" title="пресет этой страницы">${opts.join('')}</select><button type="button" class="btn pprnt" data-pk="${esc(key)}" data-pi="${i+1}" title="Собрать превью этой страницы выбранным пресетом. На принтер не отправляется.">Превью</button></div>`;}
 async function loadPipe(){try{PIPE=await api('/api/pipeline');const s=$('pipePreset');if(!s)return;
   const keep=s.value;s.innerHTML='<option value="">как сейчас (старый путь)</option>'+(PIPE.presets||[]).filter(p=>p.id!=='off').map(p=>`<option value="${p.id}">${esc(p.label)}</option>`).join('');
-  s.value=PIPE.active_preset||'';$('pipeHint').textContent=PIPE.legacy!==false?'Сейчас старый путь (как до подмены). Выберите пресет, чтобы включить новый конвейер.':('Конвейер: '+(PIPE.presets.find(p=>p.id===PIPE.active_preset)||{}).label||PIPE.active_preset);
+  s.value=PIPE.active_preset||'';$('pipeHint').textContent=PIPE.legacy!==false?'Сейчас старый путь (как до подмены). Выберите пресет, чтобы включить новый конвейер. Обработка страниц — кнопкой «Обработать».':('Конвейер: '+(PIPE.presets.find(p=>p.id===PIPE.active_preset)||{}).label||PIPE.active_preset);
+  renderPipeSteps();
 }catch(e){}}
 async function savePipePreset(){const v=$('pipePreset').value;await api('/api/pipeline',{op:'settings',active_preset:v||null});await loadPipe();toast(v?'Пресет конвейера: '+v:'Конвейер выключен, старый путь');}
 async function pipeProcess(scratch){if(!cur)return toast('Сначала откройте главу',true);
@@ -2549,6 +2633,24 @@ function bindPipePage(){document.querySelectorAll('.pipepg select').forEach(s=>s
 let PROC_T=null,PROC_POLL=null;
 function schedProcStatus(ms){clearTimeout(PROC_T);PROC_T=setTimeout(refreshProcStatus,ms==null?250:ms)}
 function procNamesOf(el){try{return (el.dataset.pstNames?JSON.parse(el.dataset.pstNames):[el.dataset.pst]).filter(Boolean)}catch(e){return[]}}
+let PROC_VIEW=null;
+function renderPipeSteps(){
+  const box=$('pipeSteps'); if(!box)return;
+  const steps=(PIPE&&PIPE.page_steps)||[];
+  if(!PIPE||!PIPE.active_preset||!steps.length){box.innerHTML='';return}
+  const a=PROC_VIEW||{t:0,d:0,job:null};
+  box.innerHTML=steps.map(s=>{
+    let text,cls;
+    if(!s.on){text='выключено';cls='';}
+    else if(a.job){text=a.job.stage==='queued'?'в очереди':'идёт';cls='run';}
+    else if(!a.t){text='не обработано';cls='none';}
+    else if(a.d===a.t){text='обработано '+a.d+'/'+a.t;cls='done';}
+    else if(a.d){text='частично '+a.d+'/'+a.t;cls='part';}
+    else{text='не обработано';cls='none';}
+    return `<div class="row pipe-step"><span>${esc(s.label)}</span><span class="procst ${cls}">${text}</span></div>`;
+  }).join('');
+}
+function paintProc(el,text,cls){if(!el)return;el.classList.remove('done','part','run','none');el.textContent=text||'';if(cls)el.classList.add(cls)}
 async function refreshProcStatus(){
   const ps=$('procSt'),pb=$('procBtn');
   if(ps&&pb){if(cur){ps.dataset.pst=cur;pb.dataset.proc=cur;pb.dataset.procLabel=($('title')&&$('title').textContent)||cur}else{delete ps.dataset.pst;delete pb.dataset.proc;pb.hidden=true;ps.textContent=''}}
@@ -2559,20 +2661,33 @@ async function refreshProcStatus(){
   const it=r.items||{};let running=false;
   const sum=list=>{let t=0,d=0,job=null,lg=0;list.forEach(n=>{const x=it[n];if(!x)return;t+=x.total||0;d+=x.done||0;lg+=x.legacy_pages||0;if(x.job&&!job)job=x.job});return{t,d,job,lg}};
   els.forEach(el=>{const a=sum(procNamesOf(el));const nx=el.nextElementSibling;const btn=nx&&nx.classList.contains('pproc')?nx:null;
-    el.classList.remove('done','part','run');
-    if(a.job){running=true;const j=a.job;el.textContent=j.stage==='queued'?'обработка в очереди':`${j.from_scratch?'переобработка':'обработка'} ${j.done||0}/${j.total||0}`;el.classList.add('run');
+    const panel=el.id==='procSt';
+    el.classList.remove('done','part','run','none');
+    if(panel){PROC_VIEW=a;renderPipeSteps()}
+    if(a.job){running=true;const j=a.job;el.textContent=j.stage==='queued'?'в очереди':`${j.from_scratch?'переобработка':'идёт'} ${j.done||0}/${j.total||0}`;el.classList.add('run');
       if(btn){btn.hidden=false;btn.disabled=true;btn.textContent='идёт…'}return}
-    if(!a.t){el.textContent='';el.title='';if(btn)btn.hidden=true;return}
-    const full=a.d===a.t;el.textContent=`обработано ${a.d}/${a.t}`;el.classList.add(full?'done':a.d?'part':'none');
+    if(!a.t){
+      if(panel){el.textContent='не обработано';el.classList.add('none');el.title='Кеша обработки для этого пресета нет. Кнопка «Обработать» ставит страницы в очередь.';
+        if(btn){btn.hidden=false;btn.disabled=!cur;btn.textContent='Обработать';btn.dataset.again=''}}
+      else{el.textContent='';el.title='';if(btn)btn.hidden=true}
+      return}
+    const full=a.d===a.t;el.textContent=full?'обработано':'частично';el.classList.add(full?'done':a.d?'part':'none');
+    if(!panel)el.textContent=`обработано ${a.d}/${a.t}`;
+    else el.textContent=(full?'обработано ':'частично ')+a.d+'/'+a.t;
     el.title=`страниц в кеше для текущего пресета: ${a.d} из ${a.t}`+(a.lg?` · ещё ${a.lg} стр. на старом пути (пресет страницы «как сейчас»)`:'');
     if(btn){btn.hidden=false;btn.disabled=false;btn.textContent=full?'Переобработать':'Обработать';btn.dataset.again=full?'1':'';
-      btn.title=full?'Пересчитать все страницы с нуля, игнорируя кеш. Выбранные пресеты страниц сохраняются.':'Прогнать page-шаги пресета (descreen, 4×, кривая) для всех страниц и положить в кеш — без раскладки. Уже готовые берутся из кеша.'}});
+      btn.title=full?'Пересчитать все страницы с нуля, игнорируя кеш. Выбранные пресеты страниц сохраняются.':'Прогнать шаги пресета для всех страниц и положить в кеш. Уже готовые берутся из кеша. Само не стартует.'}});
   clearTimeout(PROC_POLL);if(running)PROC_POLL=setTimeout(refreshProcStatus,2000);
 }
 document.addEventListener('click',async ev=>{const b=ev.target.closest&&ev.target.closest('.pproc');if(!b)return;ev.stopPropagation();ev.preventDefault();if(b.disabled)return;
   let names=[];try{names=(b.dataset.procNames?JSON.parse(b.dataset.procNames):[b.dataset.proc]).filter(Boolean)}catch(e){}
   if(!names.length)return;const again=b.dataset.again==='1';const label=b.dataset.procLabel||names[0];
-  if(again&&!confirm(`Переобработать «${label}» с нуля?\nВсе страницы будут посчитаны заново (descreen, 4×, кривая), кеш игнорируется. Выбранные пресеты страниц сохранятся.`))return;
+  if(b.id==='procBtn' && !($('pipePreset')&&$('pipePreset').value)){
+    const mode=$('upMode')&&$('upMode').value;
+    if(!mode||mode==='off'||mode==='mixed'){toast('Отметьте апскейл или доводку, либо выберите конвейер',true);return}
+    try{UP=await api('/api/upscale',{name:cur,op:'run',scope:'chapter'});upShow();toast('Обработка поставлена в очередь');upLoad()}catch(e){toast(e.message,true)}
+    return}
+  if(again&&!confirm(`Переобработать «${label}» с нуля?\nВсе страницы будут посчитаны заново (сглаживание, 4×, кривая), кеш игнорируется. Выбранные пресеты страниц сохранятся.`))return;
   try{const r=await api('/api/pipeline',{op:'proc_start',chapters:names,from_scratch:again,confirm:again});
     toast(r.already?'Обработка уже идёт':`${again?'Переобработка':'Обработка'}: в очереди заданий, ${r.total} стр.`)}catch(e){toast(e.message,true)}
   schedProcStatus(300)},true);
@@ -2586,6 +2701,7 @@ document.addEventListener('change',ev=>{if(ev.target.closest&&ev.target.closest(
 async function loadLayout(opt){
   if(!cur||!C0){layForceSync();return}const m=impVal();
   if(m==='pages'){laySeq++;showPages();layForceSync();return}
+  if(!PS){try{await loadPS()}catch(e){}}
   const seq=++laySeq,t0=performance.now(),force=!!(opt&&opt.force===true),body=layoutBody();
   if(force)body.force=true;
   const poll=layoutBody();
@@ -2669,8 +2785,8 @@ $('print').onclick=()=>{
   $('mInfo').innerHTML=`<dt>Принтер</dt><dd>${esc(pr.name)}</dd><dt>${C.kind==='bundle'?'Склейка':'Глава'}</dt><dd>${esc(C.kind==='bundle'?C.bundle.title:C.name)}</dd>
     <dt>Листы</dt><dd>${list.join(', ')}</dd><dt>Формат</dt><dd>A4, альбом, масштаб 1:1</dd>`;
   dupOpen().then(()=>{const dr=VIEW==='draft';$('mDup').disabled=dr;if(dr){$('mDup').value='off';dupUpd();$('mDupNote').style.display='';$('mDupNote').textContent='Черновик печатается только с одной стороны (дуплекс отключён). Печатайте все листы по порядку меток «тетр. N · лист k/S».'}});
-  dupOpen().then(()=>qmSet('mHQ','mMono',PS&&PS.settings,'mDescreen'));
-  {const sd=VIEW!=='draft'&&typeof impVal==='function'&&impVal()==='saddle';$('mTetNote').style.display=sd?'':'none'}
+  dupOpen().then(async()=>{const d=await printDriverOpts();const n=$('mDrvNote');if(n)n.textContent=`Качество: ${d.quality==='high'?'высокое':'стандартное'}, ${d.mono?'ч/б':'цвет'} — из настроек принтера.`});
+  {const sd=VIEW!=='draft'&&typeof isSewn==='function'&&isSewn(impVal());$('mTetNote').style.display=sd?'':'none'}
   $('mDry').checked=!!D.force_dry;$('mDry').disabled=!!D.force_dry;$('modal').classList.add('on');$('mOk').focus();
 };
 function frChunk(){if(VIEW==='draft'||$('mDup').value!=='manual'||!$('mFrChunk').checked)return undefined;const v=$('mFrChunkN').value;return v==='c'?Math.max(1,Math.min(50,+$('mFrChunkC').value||1)):+v}
@@ -2681,7 +2797,7 @@ $('mOk').onclick=async()=>{
   {const bl=C&&VIEW!=='draft'&&C.blanks,hit=bl?[...sel].filter(i=>bl.sheets.includes(i)):[];
    if(hit.length&&!confirm(`На выбранных листах есть пустые страницы (${bl.where.filter(w=>hit.includes(w.sheet)).length}): листы ${hit.join(', ')}.\nПри печати пустых страниц быть не должно — лучше сгенерировать заполнитель («Обложка: сформировать задание»).\n\nПечатать всё равно?`))return}
   $('modal').classList.remove('on');const dry=$('mDry').checked;
-  try{const qo=qmGet('mHQ','mMono','mDescreen');try{const _ps=await api('/api/print/settings',{descreen:!!qo.descreen});if(PS)_ps.settings&&(PS.settings=_ps.settings)}catch(_e){}const j=await api('/api/print',{chapter:cur,printer:$('printer').value,sheets:[...sel],dry_run:dry,duplex:VIEW==='draft'?'off':$('mDup').value,build:VIEW==='draft'?'draft':undefined,layout_key:LK||undefined,...qo,front_chunk:frChunk()});
+  try{const qo=await printDriverOpts();const j=await api('/api/print',{chapter:cur,printer:$('printer').value,sheets:[...sel],dry_run:dry,duplex:VIEW==='draft'?'off':$('mDup').value,build:VIEW==='draft'?'draft':undefined,layout_key:LK||undefined,...qo,front_chunk:frChunk()});
       toast((j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Отправлено на принтер:\n')+(j.pending?'лицевые: ':'')+j.plan.command+(j.paused?'\nПауза лицевой: проверьте листы и нажмите «Продолжить лицевую».':'')+dsNotice(j));
       if(j.pending)await loadFlip();
       if(window.mpPrintbarPoll)mpPrintbarPoll();
@@ -2706,12 +2822,12 @@ $('printSched').onclick=async()=>{
        <input type="datetime-local" id="psAt" value="${def}" style="margin-top:8px"></div>
      <p class="meta">Перед стартом панель проверит, что ${esc(P.printer.name||'Canon MP220')} доступен и не в ошибке; иначе задача станет «принтер недоступен» без повтора. Отменить можно на странице «Очередь».${P.force_dry?' <b>Сервер в режиме dry-run: на принтер ничего не уйдёт.</b>':''}</p>
      <p class="meta">${PS&&PS.settings.duplex==='manual'?`<b>Двусторонняя (ручной переворот):</b> ночью печатаются только лицевые; обороты — утром, после вашей кнопки «Перевернул, печатать обороты». Бумаги: ${leafCount(P.sheets)} ${plural(leafCount(P.sheets),'лист','листа','листов')} A4 (⌈${P.count}/2⌉).`:`Положите в лоток ${P.count} ${plural(P.count,'лист','листа','листов')} A4 заранее.`}</p>
-     <div class="qset"><label title="DEVMODE PrintQuality: высокое (-4) / стандартное (-3)"><input type="checkbox" id="psHQ"> Высокое качество</label><label title="DEVMODE Color=1, лист уходит в оттенках серого; сборка не меняется"><input type="checkbox" id="psMono"> Ч/б (без цветных чернил)</label><span class="hint">только для этой печати</span></div></div></div>`,async()=>{
+     <p class="meta" id="psDrv"></p></div></div>`,async()=>{
        const m=$('psWhen').value,start=m==='at'?{mode:'at',at:$('psAt').value}:{mode:'night'};
-       const j=await api('/api/print/schedule',{chapter:C.name,printer:selPrinter(),layout_key:(LK&&VIEW!=='draft')?LK:undefined,sheets:P.sheets,start,confirm:true,duplex:(PS&&PS.settings.duplex)||'off',...qmGet('psHQ','psMono')});
+       const j=await api('/api/print/schedule',{chapter:C.name,printer:selPrinter(),layout_key:(LK&&VIEW!=='draft')?LK:undefined,sheets:P.sheets,start,confirm:true,duplex:(PS&&PS.settings.duplex)||'off',...(await printDriverOpts())});
        toast(`Печать запланирована: ${j.task.not_before?fmtD(j.task.not_before):''} — ${P.count} лист.`);pollQ()});
   $('dlg2').classList.add('wide');$('d2o').textContent='Подтвердить печать по расписанию';
-  qmSet('psHQ','psMono',PS&&PS.settings,'psDescreen');
+  printDriverOpts().then(d=>{const n=$('psDrv');if(n)n.textContent=`Качество: ${d.quality==='high'?'высокое':'стандартное'}, ${d.mono?'ч/б':'цвет'} — из настроек принтера.`});
   $('psWhen').onchange=()=>$('psAt').style.display=$('psWhen').value==='at'?'':'none';
 };
 function compactR(a){const out=[];for(let i=0;i<a.length;i++){let j=i;while(j+1<a.length&&a[j+1]===a[j]+1)j++;out.push(j>i?a[i]+'–'+a[j]:''+a[i]);i=j}return out.join(', ')}
@@ -2810,19 +2926,22 @@ function unmergeDlg(pid){const p=D.tree.find(x=>x.id===pid);if(!p)return;
 
 </script>
 <div id="flipbar"><h4>↻ Ждёт переворота — проверьте, что это ТОТ тайтл:<span id="fbT"></span><span id="fbTet" hidden></span></h4><div id="fbFacts"></div><div class="ins" id="fbIns"></div><div class="ins" id="fbNotes" style="opacity:.8"></div>
-<div class="qset"><label title="DEVMODE PrintQuality: высокое (-4) / стандартное (-3)"><input type="checkbox" id="fbHQ"> Высокое качество</label><label title="DEVMODE Color=1, лист уходит в оттенках серого; сборка не меняется"><input type="checkbox" id="fbMono"> Ч/б (без цветных чернил)</label><span class="hint">только для этой печати</span></div>
+<div class="ins" id="fbDrv"></div>
 <div class="qset" id="fbChunkRow"><label title="MP220 иногда захватывает два листа - тогда весь оборот съезжает. С паузой задание делится на порции по N листов, следующая уходит только по кнопке «Продолжить»"><input type="checkbox" id="fbChunk"> пауза каждые</label> <select id="fbChunkN"><option>3</option><option>5</option></select> листов</div>
 <div class="ins" id="fbProg" hidden></div><div class="ins" id="fbFProg" hidden></div>
 <div class="acts"><button class="btn" id="fbCancel">Обороты не нужны</button><button class="btn primary" id="fbGo">Перевернул, печатать обороты</button></div></div>
 <script>
 /* ---------- двусторонняя печать ---------- */
 let PS=null,FLIP=[];
-async function loadPS(){try{const pr=($('printer')&&$('printer').value)||undefined;PS=await api('/api/print/settings'+(pr?('?printer='+encodeURIComponent(pr)):''))}catch(e){PS={settings:{duplex:'manual',back_order:'forward',back_rotate:false},auto_supported:false}}}
+async function loadPS(){try{const pr=($('printer')&&$('printer').value)||undefined;PS=await api('/api/print/settings'+(pr?('?printer='+encodeURIComponent(pr)):''))}catch(e){PS={settings:{duplex:'manual',back_order:'forward',back_rotate:false,quality:'high',mono:true},auto_supported:false}}prDrvSync()}
+function prDrvSync(){const st=(PS&&PS.settings)||{};if($('prQual')&&document.activeElement!==$('prQual'))$('prQual').value=st.quality==='standard'?'standard':'high';if($('prMono')&&document.activeElement!==$('prMono'))$('prMono').checked=st.mono!==false}
+async function prDrvSave(){const quality=$('prQual').value==='standard'?'standard':'high',mono=!!$('prMono').checked,pr=($('printer')&&$('printer').value)||undefined;try{const r=await api('/api/print/settings',{quality,mono,printer:pr});PS={...PS,...r,settings:r.settings};prDrvSync();toast('Качество и цвет сохранены для всех печатей')}catch(e){toast(e.message,true)}}
+async function printDriverOpts(){if(!PS)await loadPS();const st=(PS&&PS.settings)||{};return{quality:st.quality==='standard'?'standard':'high',mono:st.mono!==false}}
 function boSyncUi(){const st=(PS&&PS.settings)||{};const v=st.back_order||'forward';if($('mBo'))$('mBo').value=v;if($('prBo'))$('prBo').value=v;if($('prBoRev'))$('prBoRev').checked=(v==='reverse');if($('mBoRev'))$('mBoRev').checked=(v==='reverse');
   const h=$('prBoHint');if(h){const src=PS&&PS.back_order_source, pid=PS&&PS.profile_id;h.textContent=(v==='reverse'?'Samsung-стиль: не перекладывайте листы по одному — пачку целиком, обороты с последнего.':'Canon-стиль: после лица переверните пачку как страницу книги, лист 1 снова первый.')+(pid?(' · профиль: '+pid):'')+(src?(' · источник: '+src):'')}}
 async function boSave(v){const pr=($('printer')&&$('printer').value)||undefined;try{PS=await api('/api/print/settings',{back_order:v,printer:pr});if(PS.settings){}else if(PS.ok)PS.settings=PS.settings;boSyncUi();toast('Порядок оборотов: '+(v==='reverse'?'обратный (Samsung)':'прямой (Canon)'))}catch(e){toast(e.message,true)}}
 /* качество/ч-б: по умолчанию из config (print.quality/print.mono), снятие галочки — только для этой печати */
-function qmSet(a,b,st,ds){st=st||{};$(a).checked=(st.quality||'high')==='high';$(b).checked=st.mono!==false;if(ds&&$(ds))$(ds).checked=!!st.descreen;if($('upDescreen'))$('upDescreen').checked=!!st.descreen}
+function qmSet(a,b,st,ds){if(!$(a)||!$(b))return;st=st||{};$(a).checked=(st.quality||'high')==='high';$(b).checked=st.mono!==false;if(ds&&$(ds))$(ds).checked=!!st.descreen;if($('upDescreen'))$('upDescreen').checked=!!st.descreen}
 function qmGet(a,b,ds){const o={quality:$(a).checked?'high':'standard',mono:$(b).checked};if(ds&&$(ds))o.descreen=$(ds).checked;return o}
 function leafCount(list){return new Set(list.map(i=>Math.floor((i+1)/2))).size}
 function dupUpd(){const m=$('mDup').value,list=[...sel],n=list.length;
@@ -2834,7 +2953,8 @@ function dupUpd(){const m=$('mDup').value,list=[...sel],n=list.length;
   else dn.style.display='none'}
 async function dupSave(){try{const pr=($('printer')&&$('printer').value)||undefined;const r=await api('/api/print/settings',{duplex:$('mDup').value,back_order:$('mBo').value,back_rotate:$('mRot').checked,printer:pr});PS={...PS,...r,settings:r.settings};if($('prBo'))$('prBo').value=$('mBo').value;boSyncUi()}catch(e){toast(e.message,true)}}
 ['mDup','mBo','mRot'].forEach(id=>$(id).addEventListener('change',()=>{dupUpd();dupSave()}));
-if($('mBoRev'))$('mBoRev').addEventListener('change',()=>{if($('mBo'))$('mBo').value=$('mBoRev').checked?'reverse':'forward';dupUpd();dupSave()});
+if($('prQual'))$('prQual').addEventListener('change',prDrvSave);
+if($('prMono'))$('prMono').addEventListener('change',prDrvSave);
 async function dupOpen(){await loadPS();const st=PS.settings||{};
   $('mDupAuto').hidden=$('mDupAuto').disabled=!PS.auto_supported;
   $('mDup').value=(st.duplex==='auto'&&!PS.auto_supported)?'manual':(st.duplex||'manual');$('mRot').checked=!!st.back_rotate;boSyncUi();dupUpd()}
@@ -2868,10 +2988,10 @@ function showFlip(){const r=FLIP[0],b=$('flipbar');if(!r){b.classList.remove('on
   b.dataset.id=r.id;b.dataset.tet=r.tetrad?r.tetrad.t:'';b.dataset.tetn=r.tetrad?r.tetrad.n:'';b.dataset.title=r.title||'';b.dataset.paper=r.paper??'';b.dataset.created=r.created_at||'';b.classList.add('on')}
 const fbIds=()=>{const b=$('flipbar');return{id:b.dataset.id,job_id:b.dataset.id,expect_title:b.dataset.title,...(b.dataset.tet?{tetrad:+b.dataset.tet}:{})}};
 const fbAsk=()=>{const b=$('flipbar');return confirm(`Печатать ОБОРОТ?\n\n«${b.dataset.title}»${b.dataset.tet?`\nТетрадь ${b.dataset.tet}/${b.dataset.tetn}`:''}\nбумажных листов: ${b.dataset.paper}\nлицо напечатано: ${b.dataset.created}\n\nВ лотке должна лежать именно эта пачка (перевёрнутая как в инструкции).`)};
-async function fbSend(x){if(x.op==='back'&&!fbAsk())return;try{const j=await api('/api/print/flip',{...fbIds(),...x,...qmGet('fbHQ','fbMono')});
+async function fbSend(x){if(x.op==='back'&&!fbAsk())return;try{const j=await api('/api/print/flip',{...fbIds(),...x,...(await printDriverOpts())});
   toast(j.plan?((j.plan.dry_run?'Проверка оборотов (ничего не отправлено):\n':'Обороты отправлены:\n')+j.plan.command+(j.paused?'\nПауза: проверьте листы и нажмите «Продолжить».':'')):'Готово');await loadFlip();if(j.tetrad_done)tetChoice(j.tetrad_done);
   if(!j.paused&&typeof cur!=='undefined'&&cur){await loadList();await reopenKeep(cur)}}catch(e){toast('Ошибка: '+e.message,true)}}
-$('fbGo').onclick=async()=>{if($('fbChunk').checked)return fbSend({op:'back',chunk:+$('fbChunkN').value,from:1});if(!fbAsk())return;try{const j=await api('/api/print/flip',{...fbIds(),op:'back',...qmGet('fbHQ','fbMono')});
+$('fbGo').onclick=async()=>{if($('fbChunk').checked)return fbSend({op:'back',chunk:+$('fbChunkN').value,from:1});if(!fbAsk())return;try{const j=await api('/api/print/flip',{...fbIds(),op:'back',...(await printDriverOpts())});
   toast(j.plan?((j.plan.dry_run?'Проверка оборотов (ничего не отправлено):\n':'Обороты отправлены:\n')+j.plan.command):'Готово');await loadFlip();if(j.tetrad_done)tetChoice(j.tetrad_done);
   if(typeof cur!=='undefined'&&cur){await loadList();await reopenKeep(cur)}}catch(e){toast('Ошибка: '+e.message,true)}};
 $('fbCancel').onclick=async()=>{if(!confirm(`Не печатать обороты для «${$('flipbar').dataset.title}»? Глава останется отмеченной ◐.`))return;
@@ -2911,7 +3031,7 @@ $('cBuild').onclick=async()=>{if(!CAL)await calLoad();const dirty=!calSame();
 $('cPrint').onclick=()=>{if(!CALT)return;
   dlg(`<h3>Печать тестового листа — лицо</h3><div class="cnote" style="font-size:13px">Будет напечатано <b>только лицо</b> (1 лист A4, 1:1) на Canon MP220. Потом появится плашка «переверните лист» с кнопкой печати оборота.</div>
     <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" id="cDry" ${D&&D.force_dry?'checked disabled':''}> только проверка (dry-run, ничего не отправлять)</label>`,
-  async()=>{const dry=$('cDry').checked;const j=await api('/api/calib/test',{op:'print',dry_run:dry,printer:selPrinter()});
+  async()=>{const dry=$('cDry').checked;const j=await api('/api/calib/test',{op:'print',dry_run:dry,printer:selPrinter(),...(await printDriverOpts())});
     toast((j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Лицо отправлено на принтер:\n')+j.plan.command);
     $('cAfter').innerHTML='<b>Переверните лист</b> вокруг длинного края, тем же краем подачи (стрелка) вперёд, печатью от себя, и нажмите «Перевернул, печатать обороты» на плашке внизу.';
     await loadFlip()})};
@@ -2939,10 +3059,10 @@ async function lvLoad(){const k=LKK();if(LVD&&LVD.k===k)return LVD;
   const r=await api('/api/leaves',{chapter:cur,layout_key:LK||undefined});LVD={k,...r};LVSEL.clear();LVLEAF.clear();return LVD}
 /* t343: инфо возле листов зависит от раскладки: сшивание (saddle) - «Лист N/M · Тетр. T/K · лист j/n» + рамка «Тетрадь»; разрез/обычная - только «Лист N/M»; номера стр. - у каждой стороны отдельно */
 function pgTxt(x){if(!x)return '—';return x.pages.map((v,j)=>v?v:((x.names||[])[j]==='cover.png'?'обл.':'')).filter(v=>v!=='').join(', ')||'—'}
-function isSad(d){return !!(d&&d.imposition==='saddle'&&d.items&&d.items.some(it=>it.sig))}
-function leafHead(it,d){return `<b>Лист ${it.leaf}/${d.leaves}</b>`+(isSad(d)&&it.sig?`<span class="cnote">· Тетр. ${it.sig.t}/${d.tetrads} · лист ${it.sig.j}/${it.sig.n}</span>`:'')}
-function tetrGroups(d,fn,chips){if(!isSad(d))return d.items.map(fn).join('');const by=[];d.items.forEach(it=>{const t=it.sig?it.sig.t:0;let g=by[by.length-1];if(!g||g.t!==t){g={t,n:it.sig?it.sig.n:0,its:[]};by.push(g)}g.its.push(it)});
-  return by.map(g=>`<div class="tetrblk"><div class="tbh">Тетрадь ${g.t}/${d.tetrads}<span class="cnote">листов: ${g.its.length}</span>${chips?tpChipT(g.t):''}</div>${g.its.map(fn).join('')}</div>`).join('')}
+function isSad(d){return !!(d&&typeof isSewn==='function'&&isSewn(d.imposition)&&d.items&&d.items.some(it=>it.sig))}
+function leafHead(it,d){const paste=it.sig&&it.sig.paste;return `<b>Лист ${it.leaf}/${d.leaves}</b>`+(isSad(d)&&it.sig?`<span class="cnote">· ${paste?'наклейка · без печати':('Тетр. '+it.sig.t+'/'+d.tetrads+' · лист '+it.sig.j+'/'+it.sig.n)}</span>`:'')}
+function tetrGroups(d,fn,chips){if(!isSad(d))return d.items.map(fn).join('');const by=[];d.items.forEach(it=>{const t=it.sig?it.sig.t:0;let g=by[by.length-1];if(!g||g.t!==t){g={t,n:it.sig?it.sig.n:0,paste:!!(it.sig&&it.sig.paste),its:[]};by.push(g)}g.its.push(it)});
+  return by.map(g=>`<div class="tetrblk"><div class="tbh">${g.paste?'Наклейка':('Тетрадь '+g.t+'/'+d.tetrads)}<span class="cnote">${g.paste?'белый лист, без страниц':('листов: '+g.its.length)}</span>${chips?tpChipT(g.t):''}</div>${g.its.map(fn).join('')}</div>`).join('')}
 function lvPg(x){if(!x)return '<div class="lvpg">— пусто —</div>';return `<div class="lvpg">стр. ${pgTxt(x)}</div>`}
 function lvSide(x,t,c){return `<div class="lvside"><span class="lvtag ${c}">${t}</span>${x&&x.preview?`<img src="${x.preview}?v=${encodeURIComponent(C.built_at||'')}" loading="lazy" alt="${t}">`:'<div style="padding:40px;opacity:.5">нет стороны</div>'}${lvPg(x)}</div>`}
 async function lvRender(){const g=$('grid');if(!LEAFV||!lvOk())return;let d;
@@ -2968,13 +3088,15 @@ function tpPanel(){const v=TPV;if(!v)return '';
   const done=v.tetrads.filter(x=>x.state==='done').length,wait=v.tetrads.find(x=>x.state==='front'),nx=v.next,rs=v.run.state;
   const st={idle:'не начата',printing:'идёт',between:'тетрадь готова — ждёт вашего выбора',stopped:'остановлена (состояние сохранено)',done:'все тетради напечатаны'}[rs]||rs;
   const nxLabel=done?`Продолжить с тетради ${nx}`:`Начать с тетради ${nx}`;
-  return `<div class="tetpanel" id="tetpanel"><div class="tph"><b>🧵 Печать по тетрадям</b><span>${v.total} ${plural(v.total,'тетрадь','тетради','тетрадей')} по ${v.per} л. · напечатано ${done}/${v.total} · заход: ${esc(st)}</span>${v.dry?'<span class="cnote">(режим проверки: на принтер ничего не уходит)</span>':''}</div>
+  const pasteN=v.tetrads.filter(x=>x.paste).length;
+  const head=pasteN?`${v.total} ${plural(v.total,'тетрадь','тетради','тетрадей')} · пустых под наклейку: ${pasteN}`:`${v.total} ${plural(v.total,'тетрадь','тетради','тетрадей')} по ${v.per} л.`;
+  return `<div class="tetpanel" id="tetpanel"><div class="tph"><b>🧵 Печать по тетрадям</b><span>${head} · напечатано ${done}/${v.total} · заход: ${esc(st)}</span>${v.dry?'<span class="cnote">(режим проверки: на принтер ничего не уходит)</span>':''}</div>
     <div class="meta">Порядок для каждой тетради: лица всех её листов → переворот пачки → обороты этой тетради → выбор: остановиться или следующая. Печать = превью этих листов.</div>`+
     (wait?`<div class="tpwait">↻ Тетрадь ${wait.t}/${v.total} ждёт переворота — окно переворота внизу экрана. Пока оно не закрыто, другие тетради не печатаются.</div>`:'')+
     (rs==='between'&&nx&&!wait?`<div class="tpwait">✓ Тетрадь ${v.run.last_done||'?'}/${v.total} напечатана. Выберите: <button class="btn" id="tpStop">■ Остановиться</button> <button class="btn primary" id="tpNext">▶ Следующая — тетрадь ${nx}</button></div>`:'')+
     `<div class="tprow">${nx&&!wait?`<label>С тетради <select id="tpFrom">${v.tetrads.map(x=>`<option value="${x.t}"${x.t===nx?' selected':''}>${x.t}/${v.total}${x.state==='done'?' ✓':''}</option>`).join('')}</select></label><button class="btn primary" id="tpGo">▶ ${nxLabel}</button>`:''}
       ${rs==='printing'||rs==='between'?`<button class="btn" id="tpStop2" ${wait?'disabled':''}>■ Остановиться</button>`:''}${done||rs!=='idle'?'<button class="link" id="tpReset" title="снять отметки тетрадей (напечатанное на бумаге это не отменяет)">сбросить отметки</button>':''}</div>
-    <div class="tplist">${v.tetrads.map(x=>`<div class="tpi"><b>Тетрадь ${x.t}/${v.total}</b><span class="meta">листов ${x.leaves.length} (№${compactR(x.leaves)}) · стр. ${x.pages.length?compactR(x.pages):'—'}</span>${tpChip(x.state)}${x.dry?'<span class="cnote">(проверка)</span>':''}<span class="cnote">${x.back_at?'обороты '+esc(x.back_at.slice(5,16)):x.front_at?'лицо '+esc(x.front_at.slice(5,16)):''}</span><span class="sp"></span><button class="btn" data-tp="${x.t}" ${wait?'disabled':''}>🖨 ${x.state==='done'?'Ещё раз':'Печатать эту'}</button></div>`).join('')}</div></div>`}
+    <div class="tplist">${v.tetrads.map(x=>`<div class="tpi"><b>${x.paste?'Наклейка':('Тетрадь '+x.t+'/'+v.total)}</b><span class="meta">листов ${x.leaves.length} (№${compactR(x.leaves)})${x.paste?' · пустой лист, без страниц':(' · стр. '+(x.pages.length?compactR(x.pages):'—'))}</span>${tpChip(x.state)}${x.dry?'<span class="cnote">(проверка)</span>':''}<span class="cnote">${x.back_at?'обороты '+esc(x.back_at.slice(5,16)):x.front_at?'лицо '+esc(x.front_at.slice(5,16)):''}</span><span class="sp"></span><button class="btn" data-tp="${x.t}" ${wait?'disabled':''}>🖨 ${x.state==='done'?'Ещё раз':'Печатать эту'}</button></div>`).join('')}</div></div>`}
 async function tpStopRun(chapter,lk,dry){const r=await api('/api/tetrads',{chapter,layout_key:lk||undefined,dry:!!dry,op:'stop'});return r}
 function tpBind(g){const b=$('tetpanel');if(!b||!TPV)return;const v=TPV;
   b.querySelectorAll('[data-tp]').forEach(x=>x.onclick=()=>tetPrintDlg(cur,LK,+x.dataset.tp,v.dry));
@@ -2985,21 +3107,22 @@ function tpBind(g){const b=$('tetpanel');if(!b||!TPV)return;const v=TPV;
     try{await api('/api/tetrads',{chapter:cur,layout_key:LK||undefined,dry:!!v.dry,op:'reset'});tpRefresh()}catch(e){toast(e.message,true)}}}
 /* диалог запуска одной тетради: после «ОК» печатаются ТОЛЬКО лица этой тетради, затем окно переворота */
 async function tetPrintDlg(chapter,lk,t,dryHint){
-  let v;try{v=await tpLoad(chapter,lk,dryHint)}catch(e){return toast(e.message,true)}if(!v)return toast('Печать по тетрадям — только для раскладки под сшивание',true);
+  let v;try{v=await tpLoad(chapter,lk,dryHint)}catch(e){return toast(e.message,true)}if(!v)return toast('Печать по тетрадям — только для сшивания и Фудживания',true);
   const x=v.tetrads.find(y=>y.t===t);if(!x)return toast('Нет тетради '+t,true);
   if(!PS)await loadPS();
   const fr=x.sheets.filter(i=>i%2).length;
-  dlg(`<h3>Печать тетради ${t}/${v.total}</h3><dl><dt>Тайтл</dt><dd><b>${esc((C&&(C.title||C.name))||chapter)}</b></dd><dt>Тетрадь</dt><dd><b style="font-size:20px">${t}/${v.total}</b> · листов бумаги: <b>${x.leaves.length}</b> (№${compactR(x.leaves)}) · страницы ${x.pages.length?compactR(x.pages):'—'}</dd>
+  dlg(`<h3>${x.paste?'Пустой лист под наклейку':('Печать тетради '+t+'/'+v.total)}</h3><dl><dt>Тайтл</dt><dd><b>${esc((C&&(C.title||C.name))||chapter)}</b></dd><dt>Тетрадь</dt><dd><b style="font-size:20px">${t}/${v.total}</b> · листов бумаги: <b>${x.leaves.length}</b> (№${compactR(x.leaves)}) · страницы ${x.pages.length?compactR(x.pages):'—'}</dd>
     <dt>Порядок</dt><dd>1) лица ${fr} шт. → 2) вы переворачиваете пачку → 3) обороты этой тетради → 4) выбор: остановиться или следующая тетрадь.</dd></dl>
+    ${x.paste?'<p class="meta"><b>Это крайний лист под наклейку на крышку.</b> Страниц на нём нет: из принтера выйдет чистая бумага. Можно не печатать его и вложить чистый лист того же формата при сборке тетради.</p>':''}
     ${x.state==='done'?`<p class="meta"><b>⚠ Эта тетрадь уже напечатана (${esc((x.back_at||'').slice(0,16))}). Печать повторит её.</b></p>`:''}
     <label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" id="tqDry" ${(D&&D.force_dry)||dryHint?'checked':''} ${D&&D.force_dry?'disabled':''}> только проверка (ничего не отправлять на принтер)</label>
-    <div class="qset"><label><input type="checkbox" id="tqHQ"> Высокое качество</label><label><input type="checkbox" id="tqMono"> Ч/б (без цветных чернил)</label><span class="hint">только для этой тетради</span></div>
+    <p class="meta">Качество и ч/б — из настроек принтера.</p>
     <p class="meta">Положите в задний лоток ${x.leaves.length} ${plural(x.leaves.length,'лист','листа','листов')} A4. Двусторонняя печать — ручной переворот (как в настройках печати).</p>`,async()=>{
     const dry=$('tqDry').checked;
-    const j=await api('/api/print',{chapter,printer:$('printer').value,dry_run:dry,duplex:'manual',layout_key:lk||undefined,tetrad:t,reprint_ok:x.state==='done'?true:undefined,...qmGet('tqHQ','tqMono')});
+    const j=await api('/api/print',{chapter,printer:$('printer').value,dry_run:dry,duplex:'manual',layout_key:lk||undefined,tetrad:t,reprint_ok:x.state==='done'?true:undefined,...(await printDriverOpts())});
     toast((j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Отправлено на принтер:\n')+'тетрадь '+t+'/'+v.total+', лицевые: '+j.plan.command+dsNotice(j));
     await loadFlip();if(window.mpPrintbarPoll)mpPrintbarPoll();tpRefresh();if(!j.plan.dry_run){await loadList();await reopenKeep(cur)}});
-  qmSet('tqHQ','tqMono',PS&&PS.settings);$('d2o').textContent='Печатать лица тетради '+t}
+  $('d2o').textContent='Печатать лица тетради '+t}
 /* окно после тетради: остановиться (состояние сохранено) или сразу перейти к следующей */
 function tetChoice(d){let o=$('tetdone');if(!o){o=document.createElement('div');o.id='tetdone';document.body.appendChild(o)}
   const last=!d.next,ttl=esc(d.title||'');
@@ -3012,7 +3135,7 @@ function tetChoice(d){let o=$('tetdone');if(!o){o=document.createElement('div');
   if($('tdStop'))$('tdStop').onclick=async()=>{try{await tpStopRun(d.chapter||cur,d.layout_key||LK,d.dry_run);toast('Остановлено после тетради '+d.t+'. Продолжить: «По листам» → «Продолжить с тетради '+d.next+'».')}catch(e){toast(e.message,true)}close()};
   if($('tdNext'))$('tdNext').onclick=()=>{o.classList.remove('on');tetPrintDlg(d.chapter||cur,d.layout_key||LK,d.next,d.dry_run)}}
 /* кнопка в блоке печати: открыть «По листам» с панелью печати по тетрадям (только сшивание) */
-function tetBtnUpd(){const b=$('tetOpen');if(!b)return;const ok=typeof lvOk==='function'&&lvOk()&&typeof impVal==='function'&&impVal()==='saddle';b.hidden=!ok}
+function tetBtnUpd(){const b=$('tetOpen');if(!b)return;const ok=typeof lvOk==='function'&&lvOk()&&typeof isSewn==='function'&&isSewn(impVal());b.hidden=!ok}
 $('mTetGo').onclick=()=>{$('modal').classList.remove('on');$('tetOpen').click()};
 $('tetOpen').onclick=()=>{LEAFV=true;render();setTimeout(()=>{const p=$('tetpanel');if(p)p.scrollIntoView({block:'start'})},600)};
 {const _r3=render;render=function(){const x=_r3.apply(this,arguments);tetBtnUpd();return x}}
@@ -3021,7 +3144,7 @@ var SIG=null;
 function sigShow(){if(!SIG)return;$('sigDef').value=SIG.default;const c=$('sigCh');c.disabled=!cur;c.options[0].textContent='как по умолч. ('+SIG.default+')';c.value=SIG.override?String(SIG.override):'';
   if(!(C0&&C0.draft&&C0.draft.imposition))$('dsig').value=SIG.effective}
 async function sigLoad(){try{SIG=await api('/api/signature',cur?{chapter:cur}:{});sigShow()}catch(e){}}
-async function sigSave(b){try{SIG=await api('/api/signature',{...(cur?{chapter:cur}:{}),...b});sigShow();toast('Листов в тетради: '+SIG.effective+(SIG.override?' (своё у главы)':' (по умолчанию)'));if(impVal()==='saddle')loadLayout()}catch(e){toast(e.message,true);sigLoad()}}
+async function sigSave(b){try{SIG=await api('/api/signature',{...(cur?{chapter:cur}:{}),...b});sigShow();toast('Листов в тетради: '+SIG.effective+(SIG.override?' (своё у главы)':' (по умолчанию)'));if(isSewn(impVal()))loadLayout()}catch(e){toast(e.message,true);sigLoad()}}
 $('sigDef').addEventListener('change',()=>{const n=+$('sigDef').value;if(n>=1&&n<=20)sigSave({default:n});else sigShow()});
 $('sigCh').addEventListener('change',()=>sigSave({override:$('sigCh').value||null}));
 {const _oc=openChapter;openChapter=async function(){const x=await _oc.apply(this,arguments);sigLoad();return x}}
@@ -3029,15 +3152,15 @@ sigLoad();
 
 /* ---------- t363: выравнивание по внешнему краю (сшивание) + ручной сдвиг контента ---------- */
 var AL=null;
-function alVis(){const on=typeof impVal==='function'&&impVal()==='saddle'&&!!cur;['alRow','alRow2'].forEach(i=>{const e=$(i);if(e)e.style.display=on?'':'none'});const l=$('alList');if(l&&!on)l.style.display='none';
+function alVis(){const imp=typeof impVal==='function'?impVal():'';const h=$('fujiHint');if(h)h.style.display=imp==='fuji'?'':'none';const on=typeof isSewn==='function'&&isSewn(imp)&&!!cur;['alRow','alRow2'].forEach(i=>{const e=$(i);if(e)e.style.display=on?'':'none'});const l=$('alList');if(l&&!on)l.style.display='none';
   const dl=$('alKeys');if(dl&&C&&C.sheet_list){const ks=new Set();for(const sh of C.sheet_list)for(const n of (sh.pages||[])){if(String(n).includes('/')){ks.add(String(n).split('/')[0]);ks.add(String(n))}}
     const v=[...ks].sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));const h=v.map(k=>'<option value="'+esc(k)+'">').join('');if(dl.dataset.h!==h){dl.dataset.h=h;dl.innerHTML=h}}}
 function alShow(){if(!AL)return;const c=$('alCh');c.disabled=!cur;c.options[0].textContent='как по умолч. ('+(AL.default?'вкл':'выкл')+')';c.value=AL.override===true?'1':AL.override===false?'0':'';
   const sh=AL.shift||{},it=[];if(sh.all)it.push(['','вся сборка',sh.all]);for(const k in (sh.chapters||{}))it.push([k,k,sh.chapters[k]]);for(const k in (sh.pages||{}))it.push([k,k,sh.pages[k]]);
   const l=$('alList');if(l){l.innerHTML=it.length?'Ручной сдвиг: '+it.map(x=>'<span class="alit" style="white-space:nowrap">'+esc(x[1])+': <b>'+(x[2]>0?'+':'')+x[2]+' мм</b> <a href="#" data-k="'+esc(x[0])+'" title="убрать" style="text-decoration:none">✕</a></span>').join(' · '):'';l.style.display=it.length&&alOn()?'':'none'}}
-function alOn(){return typeof impVal==='function'&&impVal()==='saddle'&&!!cur}
+function alOn(){return typeof isSewn==='function'&&isSewn(impVal())&&!!cur}
 async function alLoad(){try{if(!cur)return;AL=await api('/api/align',{chapter:cur});alShow();alVis()}catch(e){}}
-async function alSave(b){try{AL=await api('/api/align',{chapter:cur,...b});alShow();toast('Выравнивание по внешнему краю: '+(AL.effective?'вкл':'выкл')+(AL.override===null?' (по умолчанию)':'')+(b.set?' · сдвиг записан':''));if(impVal()==='saddle')loadLayout()}catch(e){toast(e.message,true);alLoad()}}
+async function alSave(b){try{AL=await api('/api/align',{chapter:cur,...b});alShow();toast('Выравнивание по внешнему краю: '+(AL.effective?'вкл':'выкл')+(AL.override===null?' (по умолчанию)':'')+(b.set?' · сдвиг записан':''));if(isSewn(impVal()))loadLayout()}catch(e){toast(e.message,true);alLoad()}}
 $('alCh').addEventListener('change',()=>{const v=$('alCh').value;alSave({align_outer:v===''?null:v==='1'})});
 $('alSet').onclick=()=>{const k=$('alKey').value.trim(),v=$('alMm').value.trim();if(v===''||isNaN(+v)){toast('Укажите сдвиг в мм (+ наружу, − к корешку; 0 — убрать)',true);return}alSave({set:{key:k,mm:+v}})};
 $('alList').addEventListener('click',e=>{const a=e.target.closest('a[data-k]');if(!a)return;e.preventDefault();alSave({set:{key:a.dataset.k,mm:null}})});
@@ -3049,11 +3172,11 @@ alLoad();
 var PMODE=localStorage.getItem('mp_pmode')||'pages',CV=null,CVSLOT=null;
 function pmApply(){document.querySelectorAll('#pmode button').forEach(b=>b.classList.toggle('on',b.dataset.v===PMODE));
   /* t303: вкладки справа: страницы / обложка / принтер; кнопки печати страниц - только на «Печати страниц» */
-  const TABS={pages:['sumSec','layoutSec','bcSec','upSec','advSec','printboxPg'],cover:['cvSec'],printer:['prSec','calibSec']};
+  const TABS={pages:['sumSec','layoutSec','bcSec','advSec','printboxPg'],proc:['upSec'],cover:['cvSec'],printer:['prSec','calibSec']};
   if(!TABS[PMODE])PMODE='pages';
   const all=[].concat(...Object.values(TABS));
   all.forEach(id=>{const e=$(id);if(e)e.style.display=TABS[PMODE].includes(id)?'':'none'});
-  if(PMODE==='printer'){if($('calibDet')&&!$('calibDet').open)$('calibDet').open=true;reloadPrinters()}
+  if(PMODE==='printer'){if($('calibDet')&&!$('calibDet').open)$('calibDet').open=true;reloadPrinters();loadPS()}
   if(PMODE==='cover')cvLoad();else if(typeof render==='function'&&cur)render()}
 document.querySelectorAll('#pmode button').forEach(b=>b.onclick=()=>{PMODE=b.dataset.v;localStorage.setItem('mp_pmode',PMODE);pmApply()});
 if($('prnReload'))$('prnReload').onclick=()=>reloadPrinters();
@@ -3136,7 +3259,7 @@ $('cvBuild').onclick=cvBuild;
 $('cvSpineText').onchange=()=>{const v=$('cvSpineText').value.replace(/\s+/g,' ').trim(),a=(CV&&CV.spine_text&&CV.spine_text.auto)||'';cvApply({spine_text:v===a?'':v})};
 $('cvSpineTextReset').onclick=()=>cvApply({spine_text:''});
 $('cvRead').onchange=async()=>{await cvSave({reading:$('cvRead').value});cvBuild()};
-async function cvPrint(side){if(!cur)return;const dry=$('cvDry').checked,mono=$('cvColor').value==='mono',quality=$('cvQual').value;
+async function cvPrint(side){if(!cur)return;const dry=$('cvDry').checked,drv=await printDriverOpts(),mono=drv.mono,quality=drv.quality;
   if(!dry&&!confirm(`Отправить ${side==='inner'?'ВНУТРЕННЮЮ сторону (оборот)':'внешнюю сторону'} обложки на принтер?\n${mono?'ч/б':'цветная'}, качество ${quality}`))return;
   try{const j=await api('/api/cover',{chapter:cur,imposition:impVal(),op:'print',side,dry_run:dry,confirm:!dry,mono,quality,printer:selPrinter()});
     $('cvPrInfo').innerHTML=`${j.dry_run?'<b>Пробный прогон</b> — на принтер ничего не ушло':'<b>Отправлено на принтер</b>'} · ${j.color==='mono'?'ч/б':'цветная'}, ${esc(j.quality)}<br>${esc(j.instruction||'')}`;
@@ -3152,9 +3275,13 @@ function bcShow(){if(!BC)return;$('bcOn').checked=!!BC.chapter_covers;const on=B
   $('bcSum').innerHTML=`Страниц глав: <b>${BC.pages}</b>${on?` + обложек глав: <b>${BC.if_on.covers}</b>`:''}${BC.fillers?` + заполнителей: <b>${BC.fillers}</b>`:''} = <b>${BC.total}</b> · листов ${BC.sheets} (по 4 места) · пустых мест: <b>${BC.blanks}</b>.<br>${on?'Без обложек глав':'С обложками глав'} пустых мест было бы: ${alt.blanks}. ${esc(BC.note)}`;
   $('bcNeed').innerHTML=BC.needs.length?`<div class="ohint" style="margin-top:6px"><b>Нужны картинки: ${BC.needs.length}</b> (готовый промпт — внутри, стиль манги, без лиц)</div>`+BC.needs.map(n=>`<details data-s="${esc(n.slot)}"><summary><span>${esc(n.title)}</span><button class="btn" data-bcup="${esc(n.slot)}">Загрузить…</button></summary><textarea readonly>${esc(n.prompt)}</textarea><div class="bcb"><button class="btn" data-bcc="prompt">Копировать (EN)</button><button class="btn" data-bcc="prompt_ru">Копировать (RU)</button></div></details>`).join(''):'';
   $('bcNeed').querySelectorAll('[data-bcup]').forEach(b=>b.onclick=e=>{e.preventDefault();e.stopPropagation();BCSLOT=b.dataset.bcup;$('bcFile').value='';$('bcFile').click()});
-  $('bcNeed').querySelectorAll('[data-bcc]').forEach(b=>b.onclick=async()=>{const n=BC.needs.find(x=>x.slot===b.closest('details').dataset.s);try{await navigator.clipboard.writeText(n[b.dataset.bcc]);toast('Промпт скопирован')}catch(e){b.closest('details').querySelector('textarea').value=n[b.dataset.bcc];toast('Скопируйте текст из поля',true)}})}
+  $('bcNeed').querySelectorAll('[data-bcc]').forEach(b=>b.onclick=async()=>{const n=BC.needs.find(x=>x.slot===b.closest('details').dataset.s);try{await navigator.clipboard.writeText(n[b.dataset.bcc]);toast('Промпт скопирован')}catch(e){b.closest('details').querySelector('textarea').value=n[b.dataset.bcc];toast('Скопируйте текст из поля',true)}});
+  const ad=BC.added||[];
+  if($('bcAdded')){$('bcAdded').innerHTML=ad.length?`<div class="ohint" style="margin-top:6px"><b>Добавленные страницы: ${ad.length}</b> — исключить, разделить и удалить можно в списке страниц, порядок — здесь.</div>`+ad.map((x,i)=>`<div class="row"><span>стр. ${x.page} · ${esc(x.name)}</span><span class="sp"></span><button type="button" class="btn" data-bmv="${x.page}" data-dir="-1" ${i?'':'disabled'}>↑</button><button type="button" class="btn" data-bmv="${x.page}" data-dir="1" ${i<ad.length-1?'':'disabled'}>↓</button></div>`).join(''):'';
+    $('bcAdded').querySelectorAll('[data-bmv]').forEach(b=>b.onclick=async()=>{if(b.disabled)return;try{await api('/api/bundle/extra',{name:cur,op:'move',page:+b.dataset.bmv,dir:+b.dataset.dir});await openChapter(cur,true)}catch(e){toast(e.message,true)}})}}
 $('bcOn').onchange=async()=>{const on=$('bcOn').checked;try{BC=await api('/api/bundle/covers',{name:cur,on});await openChapter(cur,true);toast(on?'Обложки глав включены: раскладка пересоберётся':'Обложки глав выключены: раскладка пересоберётся')}catch(e){toast(e.message,true);bcLoad()}};
-$('bcFile').onchange=()=>{const f=$('bcFile').files[0];if(!f||!BCSLOT)return;const rd=new FileReader();rd.onload=async()=>{try{BC=await api('/api/bundle/slot',{name:cur,slot:BCSLOT,data_b64:rd.result,filename:f.name});await openChapter(cur,true);toast('Картинка загружена в слот')}catch(e){toast(e.message,true)}};rd.readAsDataURL(f)};
+if($('bcAdd'))$('bcAdd').onclick=()=>addBundlePage();
+$('bcFile').onchange=()=>{const f=$('bcFile').files[0];if(!f||!BCSLOT)return;const rd=new FileReader();rd.onload=async()=>{try{BC=await api('/api/bundle/slot',{name:cur,slot:BCSLOT,data_b64:rd.result,filename:f.name});await openChapter(cur,true);toast(BCSLOT==='page:add'?'Страница добавлена в конец':'Картинка загружена в слот')}catch(e){toast(e.message,true)}};rd.readAsDataURL(f)};
 {const _pa=pmApply;pmApply=function(){const x=_pa.apply(this,arguments);bcSync();return x}}
 {const _oc3=openChapter;openChapter=async function(){const x=await _oc3.apply(this,arguments);bcSync();return x}}
 /* ---------- t306/t320: постобработка страниц (downloads_up): режим главы/тайтла, сила доводки, статус и прогресс ---------- */
@@ -3163,9 +3290,18 @@ const UPPRESETS=['soft','mid','strong'],UPSN={soft:'мягко',mid:'средн�
 /* t394: independent toggles <-> existing mode keys (cache/pipeline unchanged) */
 function upModeFromToggles(u,f){return u&&f?'up2f':u?'up15':f?'fin':'off'}
 function upTogglesFromMode(m){return {u:m==='up15'||m==='up2f',f:m==='fin'||m==='up2f'}}
-function upSync(){const s=$('upSec');if(!s)return;const on=!!(cur&&C0&&PMODE==='pages');s.style.display=on?'':'none';if(on){upLoad();dsSyncUi()}else{UP=null;clearTimeout(UPT)}}
-async function dsSave(on){try{const r=await api('/api/print/settings',{descreen:!!on});if(PS&&r.settings)PS.settings=r.settings;dsSyncUi();toast(on?'Сглаживание скринтонов включено (нужна пересборка раскладки)':'Сглаживание скринтонов выключено');return r}catch(e){toast(e.message,true);dsSyncUi();throw e}}
-function dsSyncUi(){const on=!!(PS&&PS.settings&&PS.settings.descreen);const a=$('upDescreen'),b=$('mDescreen');if(a&&document.activeElement!==a)a.checked=on;if(b&&document.activeElement!==b)b.checked=on}
+function upSync(){if(!cur||!C0||PMODE!=='proc'){UP=null;clearTimeout(UPT);return}upLoad();dsSyncUi()}
+async function dsSave(on){try{const r=await api('/api/print/settings',{descreen:!!on});if(PS&&r.settings)PS.settings=r.settings;dsSyncUi();toast(on?'Сглаживание включено. В сборку попадёт после пересборки раскладки':'Сглаживание выключено');return r}catch(e){toast(e.message,true);dsSyncUi();throw e}}
+function dsKindLine(){const on=!!($('upDescreen')&&$('upDescreen').checked);if(!on)return{text:'выключено',cls:''};
+  const built=!!(C0&&C0.options&&C0.options.descreen);if(C0&&C0.built_at&&built)return{text:'в сборке',cls:'done'};return{text:'не в сборке',cls:'none'}}
+function upKindLine(which){const j=UP;if(!j)return{text:'',cls:''};
+  if(j.mode==='mixed')return{text:'разные у глав',cls:'part'};
+  const on=which==='up'?(j.mode==='up15'||j.mode==='up2f'):(j.mode==='fin'||j.mode==='up2f');
+  if(!on)return{text:'выключено',cls:''};
+  if(j.job)return{text:(j.job.stage==='queued'?'в очереди':'идёт'),cls:'run'};
+  if(j.active)return{text:'обработано '+(j.upscaled||0)+'/'+(j.pages_total||0),cls:'done'};
+  return{text:'не обработано',cls:'none'}}
+function dsSyncUi(){const on=!!(PS&&PS.settings&&PS.settings.descreen);const a=$('upDescreen'),b=$('mDescreen');if(a&&document.activeElement!==a)a.checked=on;if(b&&document.activeElement!==b)b.checked=on;const s=dsKindLine();paintProc($('upStDescreen'),s.text,s.cls)}
 async function upLoad(body){const nm=cur;clearTimeout(UPT);try{const j=await api('/api/upscale',{name:nm,op:'get',...(body||{})});if(nm!==cur)return;const was=UP&&UP.job;UP=j;upShow();
   if(j.job)UPT=setTimeout(upLoad,1500);else if(was){await openChapter(cur,true);}}catch(e){if($('upSt'))$('upSt').textContent=e.message}}
 function upFinHint(j){const t=j.tones[j.tone],s=j.sharps[j.sharp],g=(t.gamma+'').replace('.',',');
@@ -3199,13 +3335,16 @@ function upShow(){if(!UP)return;const j=UP,t=j.title,bd=C0&&C0.kind==='bundle',f
     else if(j.mode==='off')h='Без обработки: листы собираются из оригиналов.'+(cached?` В кеше готовых вариантов: ${cached} (downloads_up), они сохранены.`:'');
     else if(j.mode==='mixed')h='У глав разные режимы: выберите один и/или нажмите «Применить ко всему тайтлу».';
     else if(j.active){const sz=j.mode==='up15'?`×${f}`:j.mode==='up2f'?'×2':'оригинальный размер';h=`<b>Готово — ${esc(mn)}</b>: обработано ${j.upscaled} из ${j.pages_total} стр. (${sz})${upSkipText(j)}${j.updated?' · '+esc(j.updated):''}. Листы собираются из обработанных страниц.`}
-    else if(j.mode_mismatch){const ov=(j.other_variants||[]).join(', ');h=`<span style="color:#e8b339">Апскейл не в выбранном режиме${ov?' (есть готовый вариант: '+esc(ov)+')':''} — ставлю догоняющую обработку в очередь.</span> Листы пока из оригиналов.`}
-    else h=`Выбрано «${esc(mn)}», но глава ещё не обработана или настройки изменились: пока листы из оригиналов. Нажмите «Запустить заново».`;
+    else if(j.mode_mismatch){const ov=(j.other_variants||[]).join(', ');h=`<span style="color:#e8b339">Апскейл не в выбранном режиме${ov?' (есть готовый вариант: '+esc(ov)+')':''}.</span> Нажмите «Обработать». Листы пока из оригиналов.`}
+    else h=`Выбрано «${esc(mn)}», но глава ещё не обработана или настройки изменились: пока листы из оригиналов. Нажмите «Обработать».`;
     if(j.warnings&&j.warnings.length&&!j.error)h+=`<br><span style="color:#e8b339">${j.warnings.map(esc).join('<br>')}</span>`;
     if(j.problem&&!j.active&&j.mode!=='fin'&&j.mode!=='off')h+=`<br><span style="color:var(--bad,#e25)">Движок: ${esc(j.problem)}</span>`}
-  $('upSt').innerHTML=h;$('upRun').style.display=(j.mode!=='off'&&j.mode!=='mixed'&&!j.job)?'':'none';$('upStop').style.display=j.job?'':'none';
-  if(document.activeElement&&!['upExe','upModels','upModel','upFactor','upMinDpi','upTile','upAuto'].includes(document.activeElement.id)){const s=j.settings;$('upExe').value=s.exe;$('upModels').value=s.models;$('upModel').value=s.model;$('upFactor').value=s.factor;if($('upMinDpi'))$('upMinDpi').value=s.min_dpi;if($('upTile'))$('upTile').value=s.tile;$('upAuto').checked=!!s.autosplit}}
-async function upSet(scope,v){try{UP=await api('/api/upscale',{name:cur,op:'set',scope,...v});upShow();toast(UP.mode==='off'?'Без обработки: листы из оригиналов':(UP.job?(UP.mode_mismatch?'Апскейл не в выбранном режиме — догоняю в очереди':'Режим выбран: страницы обрабатываются в фоне'):'Режим выбран: листы пересобираются'));await openChapter(cur,true);upLoad()}catch(e){toast(e.message,true);upLoad()}}
+  $('upSt').innerHTML=h;const pipeOn=!!(PIPE&&PIPE.active_preset);
+  $('upRun').style.display=(!pipeOn&&j.mode!=='off'&&j.mode!=='mixed'&&!j.job)?'':'none';$('upStop').style.display=j.job?'':'none';
+  paintProc($('upStUpscale'), upKindLine('up').text, upKindLine('up').cls);
+  paintProc($('upStDovod'), upKindLine('fin').text, upKindLine('fin').cls);
+  if(document.activeElement&&!['upExe','upModels','upModel','upFactor','upMinDpi','upTile','upAuto','upBackend','upCloudModel'].includes(document.activeElement.id)){const s=j.settings;$('upExe').value=s.exe;$('upModels').value=s.models;$('upModel').value=s.model;$('upFactor').value=s.factor;if($('upMinDpi'))$('upMinDpi').value=s.min_dpi;if($('upTile'))$('upTile').value=s.tile;$('upAuto').checked=!!s.autosplit;if($('upBackend'))$('upBackend').value=(s.backend==='cloud'?'cloud':'local');if($('upCloudModel'))$('upCloudModel').value=s.cloud_model||'MangaJaNai-2x';upBackendSync()}}
+async function upSet(scope,v){try{UP=await api('/api/upscale',{name:cur,op:'set',scope,enqueue:false,...v});upShow();toast(UP.mode==='off'?'Без обработки: листы из оригиналов':'Режим записан. Запуск — кнопка «Обработать».');await openChapter(cur,true);upLoad()}catch(e){toast(e.message,true);upLoad()}}
 function upVals(){const m=$('upMode').value,v={tone:$('upTone').value,sharp:$('upSharp').value};
   if(m==='mixed')return v;
   const u=!!$('upUpscale')&&$('upUpscale').checked,f=!!$('upDovod')&&$('upDovod').checked;
@@ -3220,7 +3359,9 @@ $('upTone').onchange=$('upSharp').onchange=()=>upSet('chapter',upVals());
 $('upTitleBtn').onclick=()=>{const v=upVals();if(v.mode===undefined)v.mode=(UP&&UP.title&&UP.title.mode&&UP.title.mode!=='mixed')?UP.title.mode:'up15';upSet('title',v)};
 $('upRun').onclick=async()=>{try{UP=await api('/api/upscale',{name:cur,op:'run',scope:'chapter'});upShow();upLoad()}catch(e){toast(e.message,true)}};
 $('upStop').onclick=async()=>{if(!UP||!UP.job)return;try{await api('/api/jobs/cancel',{id:UP.job.id});toast('Останавливаю обработку…')}catch(e){toast(e.message,true)}};
-$('upSave').onclick=async()=>{try{const r=await api('/api/upscale',{op:'settings',values:{exe:$('upExe').value,models:$('upModels').value,model:$('upModel').value,factor:+$('upFactor').value,min_dpi:+$('upMinDpi').value,tile:+$('upTile').value,autosplit:$('upAuto').checked}});toast('Настройки апскейла сохранены'+(r.problem?' (движок: '+r.problem+')':''));upLoad()}catch(e){toast(e.message,true)}};
+function upBackendSync(){const cloud=$('upBackend')&&$('upBackend').value==='cloud';['upExe','upModels','upModel'].forEach(id=>{const el=$(id);if(!el)return;const row=el.closest('.row');if(row)row.style.display=cloud?'none':''});const cr=$('upCloudRow');if(cr)cr.style.display=cloud?'':'none'}
+if($('upBackend'))$('upBackend').onchange=upBackendSync;
+$('upSave').onclick=async()=>{try{const r=await api('/api/upscale',{op:'settings',values:{exe:$('upExe').value,models:$('upModels').value,model:$('upModel').value,factor:+$('upFactor').value,min_dpi:+$('upMinDpi').value,tile:+$('upTile').value,autosplit:$('upAuto').checked,backend:($('upBackend')&&$('upBackend').value)||'local',cloud_model:($('upCloudModel')&&$('upCloudModel').value)||'MangaJaNai-2x'}});toast('Настройки апскейла сохранены'+(r.problem?' (движок: '+r.problem+')':''));upLoad()}catch(e){toast(e.message,true)}};
 if($('pipePreset'))$('pipePreset').onchange=savePipePreset;
 if($('pipeRun'))$('pipeRun').onclick=()=>pipeProcess(false);
 if($('pipeScratch'))$('pipeScratch').onclick=()=>pipeProcess(true);
@@ -3237,23 +3378,34 @@ function rightSync(){const a=document.querySelector('.app');if(a)a.classList.tog
 setInterval(rightSync,400);rightSync();
 
 var BADSEL=new Set(),BADK='';
-/* t343: бланк чек-листа - таблица для ручной отметки (печать / скачать). Разрез/обычная: просто листы; сшивание: тетради и листы в них */
+/* t343: бланк чек-листа. Сшивание: строка = тетрадь, квадрат = лист в ней (1…N). Разрез/обычная: лист, лицо, оборот. */
 function blankHtml(d){const sad=isSad(d),M=d.leaves,mode=($('pimpo')&&$('pimpo').selectedOptions[0]||{}).textContent||d.imposition,ttl=(C&&(C.title||C.name))||cur;
-  const e=esc,row=(it)=>`<tr><td class="n"><b>${it.leaf}</b>/${M}${sad&&it.sig?`<small> · лист ${it.sig.j}/${it.sig.n} тетр.</small>`:''}</td><td class="m"></td><td class="m"></td><td class="z"></td></tr>`;
-  let body='';
-  if(sad){let t=null;d.items.forEach(it=>{const tt=it.sig?it.sig.t:0;if(tt!==t){t=tt;const n=d.items.filter(x=>x.sig&&x.sig.t===t).length;body+=`<tr class="tt"><td colspan="4">Тетрадь ${t}/${d.tetrads} — листов: ${n}<span class="m2"></span></td></tr>`}body+=row(it)})}
-  else body=d.items.map(row).join('');
-  const dt=new Date().toLocaleDateString('ru-RU');
+  const e=esc,dt=new Date().toLocaleDateString('ru-RU');
+  let head,body,sub,tbl='leaves';
+  if(sad){
+    const groups=[];let t=null,g=null;
+    (d.items||[]).forEach(it=>{const tt=it.sig?it.sig.t:0;if(tt!==t){t=tt;g={t,n:0};groups.push(g)}g.n++});
+    const cols=Math.max(1,...groups.map(x=>x.n));
+    tbl='sig';
+    head=`<tr><th class="n">Тетрадь</th>${Array.from({length:cols},(_,i)=>`<th>${i+1}</th>`).join('')}</tr>`;
+    body=groups.map(g=>`<tr><td class="n">Тетрадь <b>${g.t}</b><small> / ${d.tetrads}</small></td>${Array.from({length:cols},(_,i)=>`<td class="sq${i<g.n?'':' off'}"></td>`).join('')}</tr>`).join('');
+    sub=`${e(mode)} · ${groups.length} ${plural(groups.length,'тетрадь','тетради','тетрадей')} · квадраты 1–${cols} — листы в тетради · ${dt}`;
+  }else{
+    head=`<tr><th>Лист</th><th>Лицо напечатано</th><th>Оборот напечатан</th><th>Заметка</th></tr>`;
+    body=(d.items||[]).map(it=>`<tr><td class="n"><b>${it.leaf}</b>/${M}</td><td class="m"></td><td class="m"></td><td class="z"></td></tr>`).join('');
+    sub=`${e(mode)} · ${M} ${plural(M,'лист','листа','листов')} бумаги · ${dt} · клетки — для ручной отметки (напечатано / нет)`;
+  }
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Бланк: ${e(ttl)}</title><style>
 body{font:14px/1.35 Arial,sans-serif;margin:18px;color:#111}h1{font-size:18px;margin:0 0 4px}.sub{color:#555;margin-bottom:10px}
-table{border-collapse:collapse;width:100%}th,td{border:1px solid #444;padding:5px 8px;text-align:center}th{background:#eee;font-size:12px}
-td.n{text-align:left;white-space:nowrap}td.n small{color:#666}td.m{width:22%;height:30px}td.z{width:32%}
-tr.tt td{background:#dbe7ff;text-align:left;font-weight:700;border-top:2px solid #234}
+table{border-collapse:collapse}table.leaves{width:100%}table.sig{width:auto}
+th,td{border:1px solid #444;padding:5px 8px;text-align:center}th{background:#eee;font-size:13px}
+td.n{text-align:left;white-space:nowrap;padding-right:12px}td.n small{color:#666;font-weight:400}
+td.m{width:22%;height:30px}td.z{width:32%}td.sq{width:16mm;height:16mm;padding:0}td.sq.off{background:#eee;border-color:#bbb}
 .bar{margin-bottom:12px}.bar button{font-size:14px;padding:5px 12px;margin-right:8px;cursor:pointer}
-@media print{.bar{display:none}body{margin:8mm}tr{page-break-inside:avoid}}</style></head><body>
+@media print{.bar{display:none}body{margin:8mm}tr{page-break-inside:avoid}thead{display:table-header-group}}</style></head><body>
 <div class="bar"><button onclick="window.print()">🖨 Печать</button><button onclick="const b=new Blob(['<!doctype html>'+document.documentElement.outerHTML],{type:'text/html'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='checklist.html';a.click()">⬇ Скачать .html</button></div>
-<h1>Чек-лист печати: ${e(ttl)}</h1><div class="sub">${e(mode)} · ${M} ${plural(M,'лист','листа','листов')} бумаги${sad?` · ${d.tetrads} ${plural(d.tetrads,'тетрадь','тетради','тетрадей')}`:''} · ${dt} · клетки — для ручной отметки (напечатано / нет)</div>
-<table><thead><tr><th>Лист</th><th>Лицо напечатано</th><th>Оборот напечатан</th><th>Заметка</th></tr></thead><tbody>${body}</tbody></table>
+<h1>Чек-лист печати: ${e(ttl)}</h1><div class="sub">${sub}</div>
+<table class="${tbl}"><thead>${head}</thead><tbody>${body}</tbody></table>
 <div id="pipeEdDlg" class="pipe-ed-dlg" hidden>
   <div class="box">
     <h3 id="pipeEdDlgTitle"></h3>
@@ -3269,9 +3421,10 @@ tr.tt td{background:#dbe7ff;text-align:left;font-weight:700;border-top:2px solid
 </body></html>`}
 function blankSheet(d){const html=blankHtml(d);const u=URL.createObjectURL(new Blob([html],{type:'text/html'}));const w=window.open(u,'_blank');if(!w){const a=document.createElement('a');a.href=u;a.download='checklist.html';a.click();toast('Бланк скачан (окно заблокировано)')}}
 
-async function badDecorate(){const g=$('grid');if(!lvOk()||LEAFV)return;const k=LKK();if(BADK!==k){BADK=k;BADSEL=new Set()}
+let badGen=0;
+async function badDecorate(){const g=$('grid');if(!lvOk()||LEAFV)return;const gen=++badGen;const k=LKK();if(BADK!==k){BADK=k;BADSEL=new Set()}
   let d;try{d=await lvLoad()}catch(e){return}
-  if(!lvOk()||LEAFV||d.k!==LKK())return;
+  if(gen!==badGen||!lvOk()||LEAFV||d.k!==LKK()||g.querySelector('.leafblk'))return;
   const by={};d.items.forEach(it=>[it.face,it.back].forEach(x=>{if(x)by[x.index]={...x,leaf:it.leaf}}));
   g.querySelector('.bbar')?.remove();
   const bar=document.createElement('div');bar.className='bbar';
@@ -3296,7 +3449,7 @@ async function badDecorate(){const g=$('grid');if(!lvOk()||LEAFV)return;const k=
     if(isSad(d)&&it.sig){if(!tw||tcur!==it.sig.t){tcur=it.sig.t;tw=document.createElement('div');tw.className='tetrblk';tw.innerHTML=`<div class="tbh">Тетрадь ${it.sig.t}/${d.tetrads}<span class="cnote">листов: ${d.items.filter(x=>x.sig&&x.sig.t===it.sig.t).length}</span></div>`;(f||b).before(tw)}tw.appendChild(blk)}
     else (f||b).before(blk);
     [f,b].forEach(e=>{if(e)blk.appendChild(e);else blk.insertAdjacentHTML('beforeend','<div class="cnote" style="padding:40px;opacity:.5">нет стороны</div>')})});
-  lkBind(g);sync();await mkLoad(d);lkPaint()}
+  lkBind(g);sync();await mkLoad(d);if(gen!==badGen)return;lkPaint()}
 /* ---------- 👍/👎 по сторонам листа: хранится в папке главы (.print_marks.json) по раскладке ---------- */
 var MK=null;
 function lkHtml(i){return `<span class="lk" data-s="${i}"><button class="lkb up" data-m="up" title="напечаталось хорошо">👍</button><button class="lkb down" data-m="down" title="плохо — перепечатать весь лист">👎</button></span>`}
@@ -3349,7 +3502,7 @@ $('rpGo').onclick=async()=>{if(!RP||!RP.q.length)return;let P;
     ${(P.notes||[]).map(n=>`<div class="cnote" style="color:#ffb74d">${esc(n)}</div>`).join('')}
     <div class="rpgrid">${figs}</div>
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="rpDry" checked ${D&&D.force_dry?'disabled':''}> только проверка (dry-run, ничего не отправлять)</label>`,
-  async()=>{const j=await api('/api/print/reprint',{...rpBody(),op:'print',side:RP.side,leaves:RP.q,dry_run:$('rpDry').checked});
+  async()=>{const j=await api('/api/print/reprint',{...rpBody(),op:'print',side:RP.side,leaves:RP.q,dry_run:$('rpDry').checked,...(await printDriverOpts())});
     toast((j.plan.dry_run?'Проверка (ничего не отправлено):\n':(back?'Обороты':'Лица')+' отправлены:\n')+j.plan.command);
     if(window.mpPrintbarPoll)mpPrintbarPoll();if(!j.plan.dry_run){RP.q=[];await loadList();await reopenKeep(cur)}})};
 {const _r=render;render=function(){const x=_r.apply(this,arguments);rpSync();if(RP){if(!rpOk()||RP.key!==LKK())rpExit();else rpDecorate()}return x}}
@@ -3460,7 +3613,7 @@ $('lsOpen').onclick=async()=>{let r;try{r=await api('/api/layout-settings')}catc
         if(JSON.stringify(v)!==JSON.stringify(x.value)&&!(x.type==='list'&&String(v).split(',').map(Number).join()===(x.value||[]).join()))vals[x.key]=v}
       if($('ls_creep_ladder_mm')&&typeof lsLadderRead==='function')vals.creep_ladder_mm=lsLadderRead();
       if(!Object.keys(vals).length)return toast('Без изменений');
-      await api('/api/layout-settings',{values:vals});toast('Сохранено: '+Object.keys(vals).length+' — пересборка при открытии')});
+      await api('/api/layout-settings',{values:vals});toast('Сохранено: '+Object.keys(vals).length+' — пересборка при открытии');if(typeof lineFlagsLoad==='function')lineFlagsLoad()});
   (function lsLadder(){
     const hid=$('ls_creep_ladder_mm'), sig=$('ls_signature_sheets'), paper=$('ls_paper_mm');
     if(!hid)return;
@@ -3491,7 +3644,16 @@ $('lsOpen').onclick=async()=>{let r;try{r=await api('/api/layout-settings')}catc
   })();
   $('d2o').textContent='Сохранить';
   document.querySelectorAll('[data-lsr]').forEach(b=>b.onclick=async()=>{await api('/api/layout-settings',{reset:[b.dataset.lsr]});toast('Сброшено');$('modal2')&&0;$('lsOpen').onclick()});
-  $('lsResetAll').onclick=async()=>{if(!confirm('Сбросить все настройки раскладки к умолчанию? (config.json сохранится в .bak)'))return;await api('/api/layout-settings',{reset:true});toast('Сброшено всё');$('lsOpen').onclick()}};
+  $('lsResetAll').onclick=async()=>{if(!confirm('Сбросить все настройки раскладки к умолчанию? (config.json сохранится в .bak)'))return;await api('/api/layout-settings',{reset:true});toast('Сброшено всё');if(typeof lineFlagsLoad==='function')lineFlagsLoad();$('lsOpen').onclick()}};
+async function lineFlagsLoad(){try{const r=await api('/api/layout-settings');
+  const f=(r.settings||[]).find(x=>x.key==='fold_lines'),t=(r.settings||[]).find(x=>x.key==='trim_outer_only');
+  if($('foldLines')&&document.activeElement!==$('foldLines'))$('foldLines').checked=!f||!!f.value;
+  if($('trimOuter')&&document.activeElement!==$('trimOuter'))$('trimOuter').checked=!!(t&&t.value);
+}catch(e){}}
+async function lineFlagSave(key,on,onText,offText){try{await api('/api/layout-settings',{values:{[key]:!!on}});toast(on?onText:offText)}catch(e){toast(e.message,true);lineFlagsLoad()}}
+if($('foldLines'))$('foldLines').onchange=()=>lineFlagSave('fold_lines',$('foldLines').checked,'Линии сгиба включены. Пересоберите раскладку.','Линии сгиба выключены. Точки прокола остаются. Пересоберите раскладку.');
+if($('trimOuter'))$('trimOuter').onchange=()=>lineFlagSave('trim_outer_only',$('trimOuter').checked,'Линии среза только на лице внешнего листа тетради. Пересоберите раскладку.','Линии среза снова на каждом листе. Пересоберите раскладку.');
+lineFlagsLoad();
 </script>
 <script>
 /* ---------- сессии ---------- */
@@ -3681,7 +3843,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-jjca
     $('fbRepIn').value=[...picked].sort((a,b)=>a-b).join(', ');$('fbRepIn').onchange=()=>{picked=new Set(($('fbRepIn').value.match(/\d+/g)||[]).map(Number))};
     $('fbRepGo').onclick=async()=>{const v=$('fbRepIn').value.trim();if(!v)return toast('Укажите листы',true);
       if(!confirm('Допечатать лицевую сторону листов: '+v+'?'))return;
-      try{const j=await api('/api/print/flip',{id:r.id,job_id:r.id,expect_title:r.title,...(r.tetrad?{tetrad:r.tetrad.t}:{}),op:'front_reprint',sheets:v,...qmGet('fbHQ','fbMono')});picked=new Set();
+      try{const j=await api('/api/print/flip',{id:r.id,job_id:r.id,expect_title:r.title,...(r.tetrad?{tetrad:r.tetrad.t}:{}),op:'front_reprint',sheets:v,...(await printDriverOpts())});picked=new Set();
         toast((j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Допечатка отправлена:\n')+j.plan.command);await loadFlip()}catch(e){toast(e.message,true)}}};
   sync()})();
 </script>
@@ -3704,6 +3866,8 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-jjca
   // меню
   const go=(id,fn)=>{const e=$(id);if(e)e.onclick=ev=>{ev.preventDefault();fn()}};
   go('nvLib',()=>$('logo').click());
+  go('nvDl',()=>{if(typeof procDlg==='function')procDlg()});
+  go('nvProc',()=>{if(typeof openProcMenu==='function')openProcMenu()});
   go('nvFold',()=>$('projMgr').click());
   go('nvNew',()=>$('newProj').click());
   go('nvTrash',()=>$('trashBtn').click());

@@ -36,14 +36,24 @@ CHAPTER_RX = re.compile(r"^/chapters/(\d+)-([^/]*)\.html$")
 MIN_GAP = 0.8                     # с между запросами к сайту (иначе быстро ловим HTTP 429)
 _RATE = {"last": 0.0}
 _RATE_LOCK = threading.Lock()
+_RATE_LOCAL = threading.local()
 
 
 def _throttle() -> None:
-    with _RATE_LOCK:
-        wait = _RATE["last"] + MIN_GAP - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        _RATE["last"] = time.monotonic()
+    """В спокойном режиме пауза общая на процесс. В быстром — своя у каждого потока, иначе 2 главы не ускоряют."""
+    from .. import pace
+    if pace.mode_for(DOMAIN) == "calm":
+        with _RATE_LOCK:
+            wait = _RATE["last"] + MIN_GAP - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            _RATE["last"] = time.monotonic()
+        return
+    last = getattr(_RATE_LOCAL, "last", 0.0)
+    wait = last + MIN_GAP - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    _RATE_LOCAL.last = time.monotonic()
 
 
 def _clean(s: str) -> str:
@@ -68,6 +78,9 @@ class Session:
         """-> (код, текст, итоговый url). 4xx/5xx — не исключение. 429/503 — пауза (Retry-After) и повтор."""
         for attempt in range(5):
             code, txt, fin, retry_after = self._get(url, data, headers, timeout)
+            if code == 429:
+                from .. import pace
+                pace.observe_http(DOMAIN, 429, txt)
             if code not in (429, 503) or attempt == 4:
                 return code, txt, fin
             time.sleep(min(60.0, retry_after or 4.0 * 2 ** attempt))

@@ -307,6 +307,9 @@ class Queue:
                     s[k] = "%02d:%02d" % hhmm(upd[k])
             if "auto_limit" in upd:
                 s["auto_limit"] = max(1, int(upd["auto_limit"]))
+            if isinstance(upd.get("site_pace"), dict):
+                from . import pace
+                pace.apply_site_pace(s, upd["site_pace"])
             if "paused" in upd:
                 s["paused"] = bool(upd["paused"])
             self.save()

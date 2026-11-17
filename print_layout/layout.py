@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import upscale
+from . import normalize, upscale
 from .pdf import write_pdf
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".avif"}
@@ -63,8 +63,14 @@ def list_pages(chapter_dir: Path, include_excluded: bool = False) -> list[Path]:
     """Страницы главы по порядку. По умолчанию без исключённых (.excluded.json) — так собирают все режимы."""
     files = [p for p in Path(chapter_dir).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXT]
     files = sorted(files, key=lambda p: natural_key(p.name))
-    if upscale.UP_ROOT:  # t306: апскейленные копии из downloads_up (если включено для главы и она обработана целиком)
-        files = upscale.substitute(chapter_dir, files)
+    if upscale.UP_ROOT:  # старый апскейл подменяет файлы только когда конвейер выключен
+        try:
+            from .pipeline import is_active
+            use_old = not is_active()
+        except Exception:
+            use_old = True
+        if use_old:
+            files = upscale.substitute(chapter_dir, files)
     if include_excluded:
         return files
     ex = excluded_names(chapter_dir)
@@ -141,7 +147,7 @@ class Options:
     cover_online: bool = True      # подтягивать название/переводчика с сайта (кэш cover_meta.json)
     page_numbers: bool = True      # мелкие серые номера страниц под страницами + «стр. 1-2 · лист 5/40» в углу
     page_numbers_pt: float = 6.5   # кегль номеров, pt
-    imposition: str = "normal"     # normal | cut (под разрез: лицо [4k-3|4k-1], оборот [4k|4k-2] зеркально; поворот 180 только при layout.back_rotate_180) | draft-saddle (черновик: одна сторона, тетрадь, сшивка по центру -> <сборка>/draft/)
+    imposition: str = "normal"     # normal | cut (под разрез: лицо [4k-3|4k-1], оборот [4k|4k-2] зеркально; поворот 180 только при layout.back_rotate_180) | saddle | fuji (Фудживание: тетради как saddle, одна пустая страница формата манги перед первой и одна после последней) | draft-saddle (черновик: одна сторона, тетрадь, сшивка по центру -> <сборка>/draft/)
     draft_variant: str = "spreads"  # spreads (листы через один печатью внутрь/наружу, полные развороты) | single
     sig_sheets: int = 5            # листов в тетради черновика
     stitch_holes: int = 5          # точек прокола на сгибе
@@ -166,6 +172,8 @@ class Options:
     std_ratio: float | None = None  # t363: (расчётное) типовое отношение ширины к высоте страницы сборки - ширина общей ячейки
     descreen: bool = False  # t384: screentone melt before scale; sources on disk unchanged
     stitch_holes_back: bool | None = None  # t450: метки прокола и на обороте (None = config layout.stitch_holes_back, по умолч. true)
+    fold_lines: bool | None = None  # пунктир сгиба в «под сшивание» (None = config layout.fold_lines, по умолч. true). Точки прокола не трогает.
+    trim_outer_only: bool | None = None  # линии среза только на лице внешнего листа тетради (None = config layout.trim_outer_only, по умолч. false)
 
 
 
@@ -250,13 +258,22 @@ def cover_size(pages: list[Path], opts: Options) -> tuple[int, int]:
     return max(1, int(s * ratio)), max(1, int(s))
 
 
+def _sewn(opts) -> bool:
+    """Тетради со сгибом: «под сшивание» и «Фудживание» (твёрдый переплёт)."""
+    return getattr(opts, "imposition", "") in ("saddle", "fuji")
+
+
 def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Options, labels: dict | None = None,
                  pnums: dict | None = None, rot180: bool = False, sheet_label: str | None = None,
-                 back_mirror: bool = False, seq: dict | None = None):
+                 back_mirror: bool = False, seq: dict | None = None, norm: dict | None = None,
+                 norm_ratio: float | None = None):
     """Возвращает (PIL.Image, info). info содержит прямоугольники страниц и элементов для проверки.
 
-    labels: {Path: "гл.142/001.jpg"} — имена страниц для склейки (у разных глав одинаковые 001.jpg)."""
+    labels: {Path: "гл.142/001.jpg"} — имена страниц для склейки (у разных глав одинаковые 001.jpg).
+    norm: настройки нормализации страниц (normalize.settings); None = config.json layout.normalize.
+    norm_ratio: типовое отношение ширина/высота страниц сборки (None = opts.std_ratio) - общий формат на все листы."""
     labels = labels or {}
+    norm = norm if norm is not None else normalize.config_settings()
     if back_mirror:  # оборот без поворота (layout.back_rotate_180=false): колонки зеркально [4|2], страница 2 ровно за 1
         opts = replace(opts, rtl=not opts.rtl)
     if rot180:  # cut-оборот: рисуем зеркально (rtl наоборот, непечатаемые поля переставлены), потом поворот 180
@@ -286,6 +303,14 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
     elif glue:  # по центру: линия реза (лист пополам), по бокам на glue_mm — линии сгиба; страницы к внешним краям
         GC, GG = SHEET_W // 2, mm(opts.glue_mm)
         cw = min(GC - GG - ml, SHEET_W - mr - GC - GG)
+    # Нормализация: один обрезной формат на все листы сборки, поля слева = справа и сверху = снизу,
+    # середина между страницами = центр листа. Разворот на весь лист и книжный формат не трогаем.
+    nbox = None
+    if norm.get("on") and not single and opts.size != "book":
+        nbox = normalize.trim_box(SHEET_W, SHEET_H, GG if glue else (g + 1) // 2, max(ml, mr, mt, mb),
+                                  ratio=norm_ratio if norm_ratio is not None else opts.std_ratio,
+                                  spine_white_max=mm(norm["spine_white_max_mm"]), dpi=DPI)
+        cw, ch = nbox.page_w, nbox.page_h
 
     raw, src_sizes = [], []
     for p in group:
@@ -297,20 +322,47 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
         raw.append(im)
     # t363: сшивание - общая ячейка стандартной ширины, контент выравнивается по внешнему краю (по линии реза)
     wc = None
-    if (opts.imposition == "saddle" and len(group) == 2 and not lone and not single and opts.size != "book"
+    if (_sewn(opts) and len(group) == 2 and not lone and not single and opts.size != "book"
             and opts.std_ratio and all(im.width <= im.height for im in raw)):
-        wc = min(cw, round(ch * opts.std_ratio))
-    imgs, scl = [], []
-    for im in raw:
-        s = min(cw / im.width, ch / im.height)
-        scl.append(s)
-        imgs.append(im.resize((max(1, int(im.width * s)), max(1, int(im.height * s))), Image.LANCZOS))
+        wc = nbox.page_w if nbox else min(cw, round(ch * opts.std_ratio))
+    imgs = []
+    if not nbox:
+        for im in raw:
+            s = min(cw / im.width, ch / im.height)
+            imgs.append(im.resize((max(1, int(im.width * s)), max(1, int(im.height * s))), Image.LANCZOS))
 
     order = list(range(len(group)))
     if opts.rtl:
         order.reverse()  # первая страница справа
-    align_info, align_warn = [], []
-    if wc:
+    align_info, align_warn, norm_info = [], [], []
+    if nbox:
+        # Каждая страница - ровно в формат: по высоте, наружный край на линии реза, лишняя ширина снимается
+        # с белого поля у корешка. t363 (сшивание): сдвиг контента к линии реза остаётся, считается в том же проходе.
+        do_align = bool(wc) and (opts.align_outer if opts.align_outer is not None else _cfg_align_outer())
+        pad_mm = opts.outer_pad_mm if opts.outer_pad_mm is not None else _cfg_outer_pad_mm()
+        for i, src in enumerate(raw):
+            plain = group[i].name in (COVER_NAME, BLANK_NAME)
+            outer_left = (not opts.rtl) if lone else order.index(i) == 0
+            wl, wr = (0, 0) if plain else normalize.white_cols(src)
+            k = nbox.page_h / src.height
+            m_out, m_in = (wl, wr) if outer_left else (wr, wl)
+            m_out, m_in = round(m_out * k), round(m_in * k)
+            man = align_shift_mm(opts, names[i]) if wc else 0.0
+            auto = max(0, m_out - mm(pad_mm)) if (not plain and 0 < m_out <= mm(ALIGN_CAP_MM)) else 0
+            a_px = (auto + (mm(abs(man)) * (1 if man >= 0 else -1))) if do_align else 0
+            cell, rep = normalize.normalize_page(src, nbox.page_w, nbox.page_h, "right" if outer_left else "left",
+                                                 white=(wl, wr), outer_shift=a_px, inner_pad=mm(norm["inner_pad_mm"]),
+                                                 max_squeeze=norm["max_squeeze"])
+            imgs.append(cell)
+            if not plain:
+                norm_info.append({"page": names[i], **rep})
+            if wc:
+                align_info.append({"page": names[i], "side": "L" if outer_left else "R", "m_out_mm": round(m_out / DPI * 25.4, 2),
+                                   "m_in_mm": round(m_in / DPI * 25.4, 2), "shift_mm": round(a_px / DPI * 25.4, 2),
+                                   "manual_mm": man, "scale": rep["scale"]})
+                if rep["cut_out_px"] > mm(ALIGN_WARN_MM):
+                    align_warn.append((names[i], f"контент срезан по линии реза снаружи на {rep['cut_out_px'] / DPI * 25.4:.1f} мм (ручной сдвиг больше белого поля)"))
+    elif wc:
         do_align = opts.align_outer if opts.align_outer is not None else _cfg_align_outer()
         pad_mm = opts.outer_pad_mm if opts.outer_pad_mm is not None else _cfg_outer_pad_mm()
         hc = ch  # t391: fixed slot height for all sheets (was max per sheet)
@@ -348,7 +400,7 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
         imgs = imgs + [None]
         order = [0, 1] if not opts.rtl else [1, 0]
     # t404: сдвиг лесенки — только содержимое внутри уже готовых слотов, блок не двигаем
-    creep = _creep_mm(opts, idx, sheet_label) if getattr(opts, "imposition", "") == "saddle" else 0.0
+    creep = _creep_mm(opts, idx, sheet_label) if _sewn(opts) else 0.0
     creep_px = mm(creep) if creep else 0
     if creep_px and not single:
         imgs = [
@@ -363,6 +415,11 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
     for pos, i in enumerate(order):
         im = imgs[i]
         if im is None:  # пустой слот: только сдвиг, ничего не рисуем
+            continue
+        if nbox:  # формат и его место одинаковы на всех листах
+            x, y = nbox.rect("left" if pos == 0 else "right")[:2]
+            sheet.paste(im, (x, y))
+            slots[i] = (x, y, x + im.width, y + im.height)
             continue
         if glue:
             x = GC - GG - im.width if pos == 0 else GC + GG
@@ -387,6 +444,12 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
     inner_ln = max(mm(0.6), min(ln, g // 2 - off - mm(0.3)))
 
     clip = _printable(opts)
+    # Срез только на лице внешнего листа (j=1) тетради. Оборот внешнего и все внутренние — без линий среза.
+    # По умолчанию выключено: линии среза на каждом листе, как раньше.
+    draw_trim = True
+    if _sewn(opts) and _trim_outer_only(opts):
+        _tno, _j, _sn = _sig_sheet_j(idx, opts, sheet_label)
+        draw_trim = _j == 1 and not (rot180 or back_mirror)
 
     def line(kind, x0, y0, x1, y1):
         box = (min(x0, x1), min(y0, y1), max(x0, x1) + 1, max(y0, y1) + 1)
@@ -397,7 +460,8 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
         d.rectangle([box[0], box[1], box[2] - 1, box[3] - 1], fill=ink)
         elements.append((kind, box))
 
-    for (x0, y0, x1, y1) in pages_rects:
+    if draw_trim:
+      for (x0, y0, x1, y1) in pages_rects:
         L, T, R, B = x0, y0, x1 - 1, y1 - 1  # последние пиксели страницы
         left_inner = any(r[2] <= x0 and x0 - r[2] <= g + 2 for r in pages_rects if r != (x0, y0, x1, y1))
         right_inner = any(r[0] >= x1 and r[0] - x1 <= g + 2 for r in pages_rects if r != (x0, y0, x1, y1))
@@ -405,7 +469,7 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
         hl_right = inner_ln if right_inner else ln
         if opts.marks in ("corners", "both", "through"):
             # t371: saddle - у сгиба (внутренние кромки у центра) коротких меток нет, остаётся только пунктир сгиба
-            sad_in = opts.imposition == "saddle"
+            sad_in = _sewn(opts)
             for cx, side in ((L, -1), (R, 1)):
                 if sad_in and (left_inner if side < 0 else right_inner):
                     continue
@@ -428,23 +492,25 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
                 d.rectangle([box[0], box[1], box[2] - 1, box[3] - 1], fill=gray)
                 elements.append(("line", box))
 
-    if opts.marks == "through":
+    if draw_trim and opts.marks == "through":
         _through_lines(d, pages_rects, clip, elements, w, skip_v=(GC - GG, GC + GG - w) if glue else ())
     if glue:
-        if opts.imposition == "saddle":  # сгиб (не резать!) + проколы
-            _dash_line(d, "v", GC - w // 2, clip[1], clip[3], w, pages_rects, elements, fill=(150, 150, 150), dash_mm=0.6, per_mm=2.0)
+        if _sewn(opts):  # сгиб (не резать!) + проколы
+            if _fold_lines_on(opts):
+                _dash_line(d, "v", GC - w // 2, clip[1], clip[3], w, pages_rects, elements, fill=(150, 150, 150), dash_mm=0.6, per_mm=2.0)
             if (not (rot180 or back_mirror)) or stitch_holes_back_enabled(opts):
                 _stitch_holes(d, GC, pages_rects, opts, elements)
         else:
             _dash_line(d, "v", GC - w // 2, clip[1], clip[3], w, pages_rects, elements)
         # t372: saddle - боковых пунктиров (края зоны склейки) нет, только пунктир сгиба и точки под шитьё
-        for fx in (() if cutg or opts.imposition == "saddle" else (GC - GG, GC + GG - w)):  # сгиб — точки 0,4/0,8 мм, темнее
+        for fx in (() if cutg or _sewn(opts) else (GC - GG, GC + GG - w)):  # сгиб — точки 0,4/0,8 мм, темнее
             _dash_line(d, "v", fx, clip[1], clip[3], w, pages_rects, elements, fill=(70, 70, 70), dash_mm=0.4, per_mm=1.2)
-    if opts.imposition == "saddle" and not glue and len(pages_rects) >= 2:
+    if _sewn(opts) and not glue and len(pages_rects) >= 2:
         # итоговое сшивание без клея: сгиб посередине между страницами — пунктир + точки прокола, как в черновике
         _rs = sorted(pages_rects, key=lambda r: r[0])
         fcx = (_rs[0][2] + _rs[1][0]) // 2
-        _dash_line(d, "v", fcx - w // 2, clip[1], clip[3], w, pages_rects, elements, fill=(150, 150, 150), dash_mm=0.6, per_mm=2.0)
+        if _fold_lines_on(opts):
+            _dash_line(d, "v", fcx - w // 2, clip[1], clip[3], w, pages_rects, elements, fill=(150, 150, 150), dash_mm=0.6, per_mm=2.0)
         if (not (rot180 or back_mirror)) or stitch_holes_back_enabled(opts):
             _stitch_holes(d, fcx, pages_rects, opts, elements)
     # t314: НИКАКИХ надписей на внутренних полосах (сгиб/разрез/зазор между страницами) — только линии и метки реза;
@@ -507,7 +573,7 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
     if len(pages_rects) >= 2:
         _rs = sorted(pages_rects, key=lambda r: r[0])
         _fold = (_rs[0][2] + _rs[1][0]) / 2
-        _t, _j, _sn = _sig_sheet_j(idx, opts, sheet_label) if getattr(opts, "imposition", "") == "saddle" else (0, 0, 0)
+        _t, _j, _sn = _sig_sheet_j(idx, opts, sheet_label) if _sewn(opts) else (0, 0, 0)
         info.update(fold_x_px=_fold, fold_off_mm=round((_fold - SHEET_W / 2) * 25.4 / DPI, 3),
                     outer_mm={"left": round(_rs[0][0] * 25.4 / DPI, 2), "right": round((SHEET_W - _rs[-1][2]) * 25.4 / DPI, 2)},
                     creep_mm=round(creep, 2), sig_pos={"tetrad": _t, "sheet": _j, "of": _sn},
@@ -516,6 +582,8 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
         _rs = sorted(pages_rects, key=lambda r: r[0])
         info.update(align=align_info, align_warn=align_warn, std_cell_w_px=wc,
                     std_cut_x_px=[_rs[0][2] - wc, _rs[1][0] + wc] if len(_rs) == 2 else [])
+    if nbox:
+        info.update(norm_box=nbox.to_dict(), norm_reports=norm_info)
     if lone:
         info["empty_slots"] = ["right" if not opts.rtl else "left"]  # пустой слот под генерацию
     return sheet, info
@@ -633,7 +701,7 @@ def apply_size(opts, log=None):
                 BOOK_FORMATS[str(k)] = (float(v[0]), float(v[1]))
     if size == "max_a4":
         if opts.glue_mm is None:  # «для сшивания» (saddle): свой отступ у сгиба, config layout.saddle_glue_mm (2 мм/сторона)
-            opts.glue_mm = _cfg_saddle_glue_mm() if opts.imposition == "saddle" else _cfg_glue_mm()
+            opts.glue_mm = _cfg_saddle_glue_mm() if _sewn(opts) else _cfg_glue_mm()
         opts.margin_mm = float(ly.get("max_a4_margin_mm", 3.0))
         opts.gap_mm = 2 * opts.glue_mm if opts.glue_mm > 0 else float(ly.get("max_a4_gap_mm", 3.0))
     if opts.imposition == "cut" and opts.cut_gap_mm is None:
@@ -709,6 +777,27 @@ def _cfg_threads(explicit=None) -> int:
         return max(1, min(32, int(v)))
     except (TypeError, ValueError):
         return 1
+
+
+def _opt_flag(opts, name: str, cfg_key: str, default: bool) -> bool:
+    """Поле Options, если задано; иначе config.json layout.<cfg_key>; иначе default."""
+    v = getattr(opts, name, None) if opts is not None else None
+    if v is None:
+        raw = _cfg_layout_safe().get(cfg_key, default)
+        if isinstance(raw, str):
+            return raw.strip().lower() not in ("0", "false", "no", "off", "")
+        return default if raw is None else bool(raw)
+    return bool(v)
+
+
+def _fold_lines_on(opts) -> bool:
+    """Пунктир линии сгиба. По умолчанию включён. Точки прокола от этого не зависят."""
+    return _opt_flag(opts, "fold_lines", "fold_lines", True)
+
+
+def _trim_outer_only(opts) -> bool:
+    """Линии среза только на лице внешнего листа тетради. По умолчанию выключено — метки на каждом листе."""
+    return _opt_flag(opts, "trim_outer_only", "trim_outer_only", False)
 
 
 def _cfg_layout_safe() -> dict:
@@ -941,7 +1030,7 @@ def _sig_sheet_j(idx: int, opts=None, sheet_label: str | None = None) -> tuple[i
 
 
 def _creep_mm(opts, idx: int, sheet_label: str | None = None) -> float:
-    if getattr(opts, "imposition", "") != "saddle":
+    if not _sewn(opts):
         return 0.0
     t, j, sn = _sig_sheet_j(idx, opts, sheet_label)
     raw = getattr(opts, "creep_ladder_mm", None)
@@ -965,7 +1054,7 @@ def _shift_toward_spine(cell: Image.Image, creep_px: int, spine_on_right: bool) 
 # Входит в ключ кеша раскладки и пишется в manifest ("code_ver"): сборка другим кодом не подставляется как текущая.
 CODE_VER_FILES = ("layout.py", "draft.py", "cover.py", "cover_art.py", "cover_sheet.py", "reading.py", "library.py", "pdf.py",
                   "duplex.py", "printing.py", "server.py", "bottasks.py", "upscale.py", "descreen.py",
-                  "pipeline.py", "dither.py", "pipe_layout.py")
+                  "pipeline.py", "dither.py", "pipe_layout.py", "normalize.py")
 
 
 def _calc_code_ver() -> str:
@@ -1833,7 +1922,7 @@ def _overlap(a, b) -> bool:
 
 
 COVER_NAME = "cover.png"
-BLANK_NAME = "_blank.png"  # пустая страница-добивка до кратности 4 (imposition=cut)
+BLANK_NAME = "_blank.png"  # пустая страница-добивка до кратности 4 (imposition=cut); у Фудживания ещё по одной перед первой и после последней
 
 
 def check_sheet(info: dict, opts: Options) -> list[str]:
@@ -1861,12 +1950,132 @@ def check_sheet(info: dict, opts: Options) -> list[str]:
 
 
 LOW_DPI = 150
+_NORM_GEOM = ("dpi", "page_px", "page_mm", "margins_mm", "center_gap_mm", "equal_margins")
+
+
+def _canon_json(obj) -> str:
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _norm_geom(man: dict | None) -> dict | None:
+    n = (man or {}).get("normalize") or {}
+    if "page_mm" not in n:
+        return None
+    return {k: n[k] for k in _NORM_GEOM if k in n}
+
+
+def _load_layout_manifest(reuse_from) -> tuple[dict | None, Path | None]:
+    if not reuse_from:
+        return None, None
+    folder = Path(reuse_from)
+    mf = folder / "manifest.json"
+    if not mf.is_file():
+        return None, None
+    try:
+        return json.loads(mf.read_text(encoding="utf-8")), folder
+    except (OSError, json.JSONDecodeError):
+        return None, None
+
+
+def _sheet_warnings(prev: dict | None) -> dict[int, list[str]]:
+    out: dict[int, list[str]] = {}
+    for w in (prev or {}).get("warnings") or []:
+        if not isinstance(w, str) or not w.startswith("лист "):
+            continue
+        num = w.split(":", 1)[0].rsplit(" ", 1)[-1]
+        if num.isdigit():
+            out.setdefault(int(num), []).append(w)
+    return out
+
+
+def sheet_src_fp(group: list[Path], seq: dict | None, labels: dict | None, sheet_label: str | None) -> dict:
+    """Отпечаток листа: те же файлы, тот же порядок, те же номера и подпись — картинку можно не рисовать заново.
+
+    Пустая добивка сравнивается по размеру (файл каждый раз новый). Обложка — по содержимому файла.
+    """
+    import hashlib
+    labels = labels or {}
+    seq = seq or {}
+    pages = []
+    for p in group:
+        p = Path(p)
+        shown = labels.get(p) or p.name
+        if p.name == BLANK_NAME:
+            with Image.open(p) as im:
+                pages.append(["blank", int(im.size[0]), int(im.size[1]), shown])
+            continue
+        if p.name == COVER_NAME:
+            pages.append(["cover", hashlib.sha1(p.read_bytes()).hexdigest()[:16], shown])
+            continue
+        st = p.stat()
+        pages.append([str(p.resolve()), int(st.st_size), int(st.st_mtime_ns), seq.get(p), shown])
+    return {"label": sheet_label, "pages": pages}
+
+
+def layout_reuse_plan(prev: dict | None, prev_dir: Path | None, src_fps: list, opts, *,
+                      kind: str, pipeline_fp: dict | None = None) -> list:
+    """Прежний лист на ту же позицию, если число листов и параметры те же, а страницы листа не менялись.
+
+    Число листов другое, другой код или другие настройки — пустой план: сборка с нуля.
+    Старый manifest без src_fp тоже не переиспользуется.
+    """
+    n = len(src_fps)
+    blank = [None] * n
+    if not prev or prev_dir is None or len(prev.get("sheet_list") or []) != n:
+        return blank
+    if prev.get("code_ver") != CODE_VER or prev.get("cfg_fp") != cfg_fp():
+        return blank
+    if ("pipeline" if prev.get("pipeline") else "classic") != kind:
+        return blank
+    old_opts = dict(prev.get("options") or {})
+    old_opts.pop("reading_info", None)
+    cur_opts = asdict(opts)
+    cur_opts.pop("reading_info", None)
+    if _canon_json(old_opts) != _canon_json(cur_opts):
+        return blank
+    if _sewn(opts) and _canon_json(prev.get("saddle_fp")) != _canon_json(saddle_fp(opts)):
+        return blank
+    if kind == "pipeline" and _canon_json(prev.get("pipeline") or {}) != _canon_json(pipeline_fp or {}):
+        return blank
+    prev_dir = Path(prev_dir)
+    out = []
+    for fp, meta in zip(src_fps, prev["sheet_list"]):
+        if not isinstance(meta, dict) or meta.get("src_fp") != fp:
+            out.append(None)
+            continue
+        png, preview = meta.get("png"), meta.get("preview")
+        if not png or not preview or not (prev_dir / png).is_file() or not (prev_dir / preview).is_file():
+            out.append(None)
+            continue
+        out.append(meta)
+    return out
+
+
+def copy_reused_sheet(prev_dir: Path, out: Path, meta: dict) -> Image.Image:
+    """Скопировать готовый лист и его превью. Картинка нужна, чтобы заново собрать PDF."""
+    import shutil
+    prev_dir, out = Path(prev_dir), Path(out)
+    for key in ("png", "preview"):
+        src = prev_dir / meta[key]
+        dst = out / meta[key]
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.resolve() != dst.resolve():
+            shutil.copy2(src, dst)
+    im = Image.open(out / meta["png"])
+    im.load()
+    return im
+
+
+def _norm_raw(reports: list[dict]) -> list[dict]:
+    keys = ("page", "mode", "scale", "squeeze", "crop_in_px", "spine_white_px")
+    return [{k: r[k] for k in keys if k in r} for r in reports]
 
 
 def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None, log=print,
                   progress=None, *, pages: list[Path] | None = None, name: str | None = None,
                   labels: dict | None = None, cover_meta: dict | None = None,
-                  extra_manifest: dict | None = None, threads: int | None = None) -> dict:
+                  extra_manifest: dict | None = None, threads: int | None = None,
+                  reuse_from: Path | None = None) -> dict:
     """Собрать главу. Для склейки (build_bundle) передаются свои pages/name/labels/cover_meta: исходники
     берутся прямо из downloads/<глава>, ничего не копируется."""
     opts = opts or Options()
@@ -1877,11 +2086,17 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
     pages = list(pages) if pages is not None else list_pages(chapter_dir)
     if not pages:
         raise ValueError(f"В {chapter_dir} нет картинок ({', '.join(sorted(IMAGE_EXT))})")
+    out = out_root / name
+    # Направление чтения определяется по папкам ИСХОДНЫХ страниц (там лежит .source.json) и до конвейера:
+    # конвейер подменяет pages файлами из своего кеша, по ним сайт уже не узнать (выходило «не указано» -> LTR).
+    from .reading import apply as _apply_reading
+    opts = _apply_reading(replace(opts), [d for d in dict.fromkeys(upscale.orig_dir(p.parent) for p in pages) if d != out], log)
     try:
         from .pipeline import is_active, try_build_chapter
         if is_active():
             built = try_build_chapter(chapter_dir, out_root, pages, opts, log=log, progress=progress,
-                                      name=name, labels=labels, extra_manifest=extra_manifest)
+                                      name=name, labels=labels, extra_manifest=extra_manifest,
+                                      reuse_from=reuse_from)
             if isinstance(built, dict) and built.get("delegate"):
                 pages = built.get("pages") or pages
                 labels = built.get("labels") or labels
@@ -1890,9 +2105,6 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
     except Exception as e:
         log(f"  pipeline: не удалось собрать новым путём ({e}). Сборка остановлена, старый путь не подмешиваю.")
         raise
-    out = out_root / name
-    from .reading import apply as _apply_reading
-    opts = _apply_reading(replace(opts), [d for d in dict.fromkeys(upscale.orig_dir(p.parent) for p in pages) if d != out], log)
     opts = apply_size(opts, log)
     if opts.imposition == "draft-saddle":  # черновик — отдельной сборкой рядом, обычная не трогается
         from .draft import build_draft
@@ -1944,14 +2156,21 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
         for k in range(0, len(flat), 4):
             groups += [[flat[k], flat[k + 2]], [flat[k + 1], flat[k + 3]]]
         expected = len(groups)
-    saddle = opts.imposition == "saddle" and not book
+    saddle = _sewn(opts) and not book
     slabels = {}
     if saddle:  # тетрадки по S листов (4S стр.), последняя - уменьшена до нужного числа листов
         S = opts.signature_sheets or _cfg_signature_sheets()
         flat = [p for grp in groups for p in grp]
+        if opts.imposition == "fuji":  # одна пустая страница перед первой и одна после последней, того же формата
+            blank = out / BLANK_NAME
+            if not blank.is_file():
+                with Image.open(flat[-1]) as _im:
+                    Image.new("RGB", _im.size, "white").save(blank)
+            flat = [blank, *flat, blank]
         if len(flat) % 4:
-            with Image.open(flat[-1]) as _im:
-                Image.new("RGB", _im.size, "white").save(out / BLANK_NAME)
+            if not (out / BLANK_NAME).is_file():
+                with Image.open(flat[-1]) as _im:
+                    Image.new("RGB", _im.size, "white").save(out / BLANK_NAME)
             flat += [out / BLANK_NAME] * (4 - len(flat) % 4)
         groups, base, t = [], 0, 0
         while base < len(flat):
@@ -1966,13 +2185,26 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
         opts = replace(opts, std_ratio=std_ratio_of(pages),
                        align_outer=opts.align_outer if opts.align_outer is not None else _cfg_align_outer(),
                        outer_pad_mm=opts.outer_pad_mm if opts.outer_pad_mm is not None else _cfg_outer_pad_mm())
+    # Нормализация страниц: типовая пропорция считается один раз на сборку - формат одинаков на всех листах.
+    nset = normalize.config_settings()
+    nratio = (opts.std_ratio or std_ratio_of(pages)) if nset["on"] and not book else None
     pnums = page_number_map(pages, labels)
     seq = corner_seq_map(pages)
     back_rot = _cfg_back_rotate_180()
+    src_fps = [sheet_src_fp(grp, seq, labels, slabels.get(i)) for i, grp in enumerate(groups, 1)]
+    prev_man, prev_dir = _load_layout_manifest(reuse_from)
+    plan = layout_reuse_plan(prev_man, prev_dir, src_fps, opts, kind="classic")
+    # Общий формат страницы зависит от пропорций всех кадров. Сменилась медиана — старые листы уже другого размера.
+    old_norm = (prev_man or {}).get("normalize") or {}
+    if "ratio" in old_norm and old_norm.get("ratio") != nratio:
+        plan = [None] * len(groups)
+    prev_warns = _sheet_warnings(prev_man)
+
     def _one(i, grp):
         sheet, info = (render_book_sheet(name, grp, i, len(groups), opts, labels, pnums, seq) if book else
                        render_sheet(name, grp, i, len(groups), opts, labels, pnums, rot180=(cut or saddle) and i % 2 == 0 and back_rot,
-                                    back_mirror=(cut or saddle) and i % 2 == 0 and not back_rot, sheet_label=slabels.get(i), seq=seq))
+                                    back_mirror=(cut or saddle) and i % 2 == 0 and not back_rot, sheet_label=slabels.get(i), seq=seq,
+                                    norm=nset, norm_ratio=nratio))
         png = out / "sheets" / f"{name}_sheet{i:02d}_A4.png"
         sheet.save(png, dpi=(DPI, DPI), optimize=False)
         prev = out / "previews" / f"sheet{i:02d}.jpg"
@@ -1984,13 +2216,34 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
                 _draw_layout_debug(pv, info, sheet.width)
         pv.save(prev, quality=85)
         return sheet, info, png, prev
+
+    def _take_align(rows):
+        for a_ in rows or []:
+            if a_["shift_mm"] or a_["scale"] != 1.0:
+                al_stat["shifted"] += 1 if a_["shift_mm"] else 0
+                al_stat["scaled"] += 1 if a_["scale"] < 0.999 else 0
+                al_stat["max_shift"] = max(al_stat["max_shift"], abs(a_["shift_mm"]))
+
+    pending = []
+    reused_img = {}
+    for i, grp in enumerate(groups, 1):
+        old = plan[i - 1]
+        if old is None:
+            pending.append((i, grp))
+            continue
+        try:
+            reused_img[i] = copy_reused_sheet(prev_dir, out, old)
+        except OSError as e:
+            log(f"  лист {i}: прежний файл не прочитался ({e}), рисую заново")
+            pending.append((i, grp))
     nthr = _cfg_threads(threads)
-    if nthr > 1 and len(groups) > 1:  # параллельная обработка листов одного тайтла (config layout.threads)
+    fresh = {}
+    if pending and nthr > 1 and len(pending) > 1:  # параллельно только листы, которые нельзя взять из прежней раскладки
         from concurrent.futures import ThreadPoolExecutor
         import threading as _th
-        done = [0]
+        done = [len(reused_img)]
         tstat, tlock = {}, _th.Lock()
-        per = -(-len(groups) // nthr)
+        per = max(1, -(-len(pending) // nthr))
         tcb = getattr(progress, "threads", None)  # прогресс по каждому потоку (панель заданий)
         def _job(a):
             me = _th.current_thread().name
@@ -2008,25 +2261,43 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
                     tcb([dict(v) for v in tstat.values()])
             if progress:
                 progress("layout", done[0], len(groups))
-            return r
+            return a[0], r
         with ThreadPoolExecutor(max_workers=nthr) as ex:
-            results = list(ex.map(_job, list(enumerate(groups, 1))))
+            for i, r in ex.map(_job, pending):
+                fresh[i] = r
     else:
-        results = None
+        for n, (i, grp) in enumerate(pending, 1):
+            if progress:
+                progress("layout", len(reused_img) + n - 1, len(groups))
+            fresh[i] = _one(i, grp)
     al_stat = {"shifted": 0, "scaled": 0, "max_shift": 0.0}
+    norm_reports, norm_box, norm_rects = [], None, []
+    reused_n = 0
     for i, grp in enumerate(groups, 1):
-        if progress and results is None:
-            progress("layout", i - 1, len(groups))
-        sheet, info, png, prev = results[i - 1] if results is not None else _one(i, grp)
+        if i in reused_img:
+            reused_n += 1
+            sheet = reused_img[i]
+            meta = dict(plan[i - 1])
+            meta["index"] = i
+            meta["src_fp"] = src_fps[i - 1]
+            errs = list(meta.get("problems") or [])
+            problems += [f"лист {i}: {e}" for e in errs]
+            warnings.extend(prev_warns.get(i, []))
+            _take_align(meta.get("align"))
+            pdf_imgs.append(sheet)
+            sheets_meta.append(meta)
+            if meta.get("norm_raw"):
+                norm_box = norm_box or _norm_geom(prev_man)
+                norm_reports += meta["norm_raw"]
+                norm_rects.append((i, meta.get("page_rects_px") or []))
+            log(f"  лист {i}/{len(groups)}: из прежней раскладки")
+            continue
+        sheet, info, png, prev = fresh[i]
         errs = check_sheet(info, opts)
         problems += [f"лист {i}: {e}" for e in errs]
         for nm, txt in info.get("align_warn") or []:
             warnings.append(f"лист {i}: {nm} — {txt}")
-        for a_ in info.get("align") or []:
-            if a_["shift_mm"] or a_["scale"] != 1.0:
-                al_stat["shifted"] += 1 if a_["shift_mm"] else 0
-                al_stat["scaled"] += 1 if a_["scale"] < 0.999 else 0
-                al_stat["max_shift"] = max(al_stat["max_shift"], abs(a_["shift_mm"]))
+        _take_align(info.get("align"))
         for nm in info["spreads"]:
             warnings.append(f"лист {i}: {nm} — разворот (ширина > высоты)" +
                             ("" if opts.spreads_alone else ", на половине листа будет мелким; см. «развороты отдельно»"))
@@ -2036,16 +2307,43 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
             if h > WEBTOON_RATIO * w:
                 warnings.append(f"лист {i}: {nm} — очень длинный кадр {w}×{h} (вебтун)")
         pdf_imgs.append(sheet)
-        sheets_meta.append({"index": i, "pages": info["pages"], "left_to_right": info["order_left_to_right"],
-                            "png": str(png.relative_to(out)).replace("\\", "/"),
-                            "preview": str(prev.relative_to(out)).replace("\\", "/"),
-                            "page_rects_px": info["page_rects_px"], "page_dpi": info["page_dpi"],
-                            "src_sizes": info["src_sizes"], "spreads": info["spreads"], "problems": errs,
-                            **({"image_rects_px": [info["image_rect_px"]]} if info.get("image_rect_px") else {})})
+        meta = {"index": i, "pages": info["pages"], "left_to_right": info["order_left_to_right"],
+                "png": str(png.relative_to(out)).replace("\\", "/"),
+                "preview": str(prev.relative_to(out)).replace("\\", "/"),
+                "page_rects_px": info["page_rects_px"], "page_dpi": info["page_dpi"],
+                "src_sizes": info["src_sizes"], "spreads": info["spreads"], "problems": errs,
+                "src_fp": src_fps[i - 1],
+                **({"align": info["align"]} if info.get("align") else {}),
+                **({"image_rects_px": [info["image_rect_px"]]} if info.get("image_rect_px") else {}),
+                **({"normalize": [{"page": r["page"], **normalize.report_mm(r, DPI)} for r in info["norm_reports"]]}
+                   if info.get("norm_box") else {}),
+                **({"norm_raw": _norm_raw(info["norm_reports"])} if info.get("norm_box") else {})}
+        sheets_meta.append(meta)
+        if info.get("norm_box"):
+            norm_box = norm_box or info["norm_box"]
+            norm_reports += info["norm_reports"]
+            norm_rects.append((i, info["page_rects_px"]))
         log(f"  лист {i}/{len(groups)}: {', '.join(info['order_left_to_right'])}" + (f"  !! {errs}" if errs else ""))
+    if reused_n:
+        log(f"  из прежней раскладки {reused_n} лист., заново {len(groups) - reused_n}")
     if saddle and opts.align_outer and (al_stat["shifted"] or al_stat["scaled"]):
         warnings.append(f"выравнивание по внешнему краю: сдвинуто страниц {al_stat['shifted']} (до {al_stat['max_shift']:.1f} мм), "
                         f"уменьшено {al_stat['scaled']} (шире типовой страницы)")
+    norm_man = None
+    if norm_box:  # итог нормализации: формат, что сделано со страницами, и проверка «все листы одинаковы» по готовым прямоугольникам
+        summ = normalize.summarize(norm_reports, DPI)
+        bad = normalize.check_uniform(norm_rects, SHEET_W, SHEET_H)
+        problems += [f"нормализация: {e}" for e in bad]
+        txt = normalize.summary_text(summ)
+        if txt:
+            warnings.append(txt)
+        norm_man = {**norm_box, "ratio": nratio, "settings": nset, "sheets": len(norm_rects), "uniform": not bad, **summ}
+        log(f"  формат страницы {norm_box['page_mm'][0]}×{norm_box['page_mm'][1]} мм на всех листах, поля "
+            f"{norm_box['margins_mm']['left']} / {norm_box['margins_mm']['top']} мм (бок / верх-низ)")
+    if opts.imposition == "fuji" and saddle:
+        warnings.append("Фудживание: перед первой и после последней страницы стоит пустая страница того же формата. На листе она занимает одну половину, как обычная страница.")
+    elif opts.imposition == "fuji" and book:
+        warnings.append("Фудживание: в книжном формате пустая страница перед первой и после последней не добавляется.")
     pdf = out / f"{name}_A4.pdf"
     write_pdf(pdf, pdf_imgs, *((210.0, 297.0) if book else (297.0, 210.0)), title=name)
     contact = contact_sheet([out / s["preview"] for s in sheets_meta], out / f"{name}_contact.jpg",
@@ -2057,8 +2355,9 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
                 "size": size_info(opts, sheets_meta),
                 "pdf": pdf.name, "contact": contact.name, "warnings": warnings, "options": asdict(opts), "reading": opts.reading_info, "problems": problems,
                 "built_at": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(time.time() - t0, 1),
-                "sheet_list": sheets_meta, "code_ver": CODE_VER, "cfg_fp": cfg_fp(), "upscale": upscale.pages_fp(pages),
-                **({"saddle_fp": saddle_fp(opts)} if opts.imposition == "saddle" else {})}
+                "sheet_list": sheets_meta, "reused_sheets": reused_n, "code_ver": CODE_VER, "cfg_fp": cfg_fp(), "upscale": upscale.pages_fp(pages),
+                **({"normalize": norm_man} if norm_man else {}),
+                **({"saddle_fp": saddle_fp(opts)} if _sewn(opts) else {})}
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     if progress:
         progress("layout", len(groups), len(groups))
@@ -2087,7 +2386,7 @@ def empty_chapter_reason(d: Path) -> str:
 def build_bundle(chapter_dirs: list[Path], out_root: Path, name: str, opts: Options | None = None, log=print,
                  progress=None, chapter_labels: list[str] | None = None, cover_meta: dict | None = None,
                  extra_manifest: dict | None = None, extra_pages: list | None = None,
-                 chapter_covers: list | None = None) -> dict:
+                 chapter_covers: list | None = None, reuse_from: Path | None = None) -> dict:
     """Склейка: несколько глав подряд -> одна сборка print_out/a4/<name>/ с общей обложкой и сквозной
     нумерацией листов. Исходники читаются из downloads/<глава>/ (без копирования)."""
     dirs = [Path(d) for d in chapter_dirs]
@@ -2123,5 +2422,5 @@ def build_bundle(chapter_dirs: list[Path], out_root: Path, name: str, opts: Opti
     if skipped:
         man_extra["pre_warnings"] = [f"глава {x['label']} ({x['chapter']}) пропущена в склейке: {x['reason']}" for x in skipped]
     man = build_chapter(Path(parts[0]["source"]), out_root, opts, log=log, progress=progress, pages=pages, name=name,
-                        labels=labels, cover_meta=cover_meta, extra_manifest=man_extra)
+                        labels=labels, cover_meta=cover_meta, extra_manifest=man_extra, reuse_from=reuse_from)
     return man
