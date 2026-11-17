@@ -23,6 +23,12 @@ python -m print_layout.server
 Панель открывается на http://127.0.0.1:43125. На ПК Виталия есть `print-ui.bat`,
 `open-print-ui.ps1` и `restart-ui.ps1` (перезапуск только когда `/api/busy` свободен).
 
+Облачная обработка страниц (descreen, 4×, кривая) — в настройках конвейера
+«Где обрабатывать: облако». По умолчанию локально. Токен сервиса Modal
+`manga-pipeline-api` — переменная `MANGA_PIPELINE_TOKEN` или файл
+`%USERPROFILE%\.manga_pipeline_token` (одна строка, вне репозитория). Подробнее
+в `print_layout/README.md`.
+
 Печать (`win32print`, `pywin32`) и апскейл (`realesrgan-ncnn-vulkan.exe`,
 `D:\Tools\upscale\resrgan`) работают только на Windows-ПК. Дизеринг Jarvis:
 `print_layout/jarvis.c` (собранный `jarvis.exe` лежит рядом).
