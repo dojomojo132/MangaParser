@@ -860,6 +860,9 @@ html.lvblur{--cblur:14px}
         <label><input type="checkbox" id="upDescreen"> Сглаживать скринтоны</label>
         <span class="procst" id="upStDescreen"></span>
       </div>
+      <div class="row" title="Весь конвейер страницы (сглаживание, 4×, кривая): дома на этом ПК или в облаке manga-pipeline-api. Это не «Где считать» у апскейла — тот ключ отдельно и включает только шаг 4× через manga-upscale-api. По умолчанию дома."><label>Где обрабатывать</label>
+        <select id="pipeBackend"><option value="local">дома</option><option value="cloud">в облаке</option></select>
+      </div>
       <div class="row" title="t449: новый конвейер (descreen на исходнике → 4× → кривая B → 600 dpi → Jarvis). По умолчанию «как сейчас» — старый путь не меняется, пока пресет не выбран явно."><label>Конвейер печати</label>
         <select id="pipePreset"><option value="">как сейчас (старый путь)</option></select>
         <button type="button" class="btn" id="pipeScratch" title="пересчитать выбранные страницы с нуля">С нуля</button>
@@ -1099,7 +1102,7 @@ async function api(url,body){const r=await fetch(url,body?{method:'POST',headers
   if(r.status===409&&j.need_ack==='pending_duplex'&&body&&!body.ack_pending){ /* t327: есть недопечатанный дуплекс - новая печать только с явным подтверждением */
     if(confirm('⚠ '+j.error+'\n\nOK — начать НОВУЮ печать (висящая останется как есть и сама не продолжится).'))return api(url,{...body,ack_pending:true});
     throw new Error('Печать не начата: есть недопечатанный дуплекс')}
-  if(!r.ok||j.error&&!j.chapters&&!j.state)throw new Error(j.error||r.status);return j}
+  if(!r.ok||j.error&&!j.chapters&&!j.state){const err=new Error((j.offer_local&&j.message)||j.error||r.status);err.offerLocal=!!j.offer_local;throw err}return j}
 
 /* ---------- ссылка: нормализация (как normalize_url в sources/base.py) ---------- */
 function normUrl(raw){
@@ -2322,16 +2325,22 @@ function pipePageSel(i){const key=pipePageKey(i);const cur=key&&PIPE.page_overri
   return `<div class="pipepg" onclick="event.stopPropagation()"><select data-pk="${esc(key)}" title="пресет этой страницы">${opts.join('')}</select><button type="button" class="btn pprnt" data-pk="${esc(key)}" data-pi="${i+1}" title="Собрать превью этой страницы выбранным пресетом. На принтер не отправляется.">Превью</button></div>`;}
 async function loadPipe(){try{PIPE=await api('/api/pipeline');const s=$('pipePreset');if(!s)return;
   const keep=s.value;s.innerHTML='<option value="">как сейчас (старый путь)</option>'+(PIPE.presets||[]).filter(p=>p.id!=='off').map(p=>`<option value="${p.id}">${esc(p.label)}</option>`).join('');
-  s.value=PIPE.active_preset||'';$('pipeHint').textContent=PIPE.legacy!==false?'Сейчас старый путь (как до подмены). Выберите пресет, чтобы включить новый конвейер. Обработка страниц — кнопкой «Обработать».':('Конвейер: '+(PIPE.presets.find(p=>p.id===PIPE.active_preset)||{}).label||PIPE.active_preset);
+  s.value=PIPE.active_preset||'';
+  const b=$('pipeBackend');if(b)b.value=PIPE.backend==='cloud'?'cloud':'local';
+  const where=PIPE.backend==='cloud'?(PIPE.cloud&&PIPE.cloud.configured?'Обработка в облаке, токен задан.':'Обработка в облаке: нет токена — файл в профиле или MANGA_PIPELINE_TOKEN. '):'Обработка дома, на этом ПК. ';
+  $('pipeHint').textContent=(PIPE.legacy!==false?'Сейчас старый путь (как до подмены). Выберите пресет, чтобы включить новый конвейер. Обработка страниц — кнопкой «Обработать». ':('Конвейер: '+((PIPE.presets.find(p=>p.id===PIPE.active_preset)||{}).label||PIPE.active_preset)+'. '))+where;
   renderPipeSteps();
 }catch(e){}}
 async function savePipePreset(){const v=$('pipePreset').value;await api('/api/pipeline',{op:'settings',active_preset:v||null});await loadPipe();toast(v?'Пресет конвейера: '+v:'Конвейер выключен, старый путь');}
-async function pipeProcess(scratch){if(!cur)return toast('Сначала откройте главу',true);
+async function savePipeBackend(){const b=$('pipeBackend');if(!b)return;await api('/api/pipeline',{op:'settings',backend:b.value});await loadPipe();toast(b.value==='cloud'?'Где обрабатывать: в облаке':'Где обрабатывать: дома');}
+async function pipeProcess(scratch,localRetry){if(!cur)return toast('Сначала откройте главу',true);
   const files=((C0&&C0.page_files)||[]).filter((_,i)=>!PSEL.size||PSEL.has(i+1));
   const body={op:'process',chapter:cur,pages:files,from_scratch:!!scratch,preset:$('pipePreset').value||undefined};
   toast(scratch?'Пересчёт с нуля…':'Обработка конвейером…');
   try{const r=await api('/api/pipeline',body);const n=(r.records||[]).length;const hits=(r.records||[]).filter(x=>x.cache&&x.cache.upscale==='hit').length;
-    toast(`Готово: ${n} стр.`+(hits?`, из них 4× из кеша: ${hits}`:''));}catch(e){toast(e.message,true)}}
+    toast(`Готово: ${n} стр.`+(hits?`, из них 4× из кеша: ${hits}`:''));}catch(e){
+      if(e.offerLocal&&!localRetry&&confirm(e.message+'\n\nПосчитать дома на этом ПК?')){await api('/api/pipeline',{op:'settings',backend:'local'});await loadPipe();return pipeProcess(scratch,true)}
+      toast(e.message,true)}}
 async function pipeReprint(key,idx){if(!cur||!key)return;
   const file=key.split('/').pop();
   toast('Собираю страницу без печати…');
@@ -2630,7 +2639,7 @@ function bindPipePage(){document.querySelectorAll('.pipepg select').forEach(s=>s
   document.querySelectorAll('.pipepg .pprnt').forEach(b=>b.onclick=ev=>{ev.stopPropagation();pipeReprint(b.dataset.pk,+b.dataset.pi)});}
 
 /* t468: задание «обработка» — статус «обработано N/N», «Обработать» / «Переобработать» (с нуля, с подтверждением) */
-let PROC_T=null,PROC_POLL=null;
+let PROC_T=null,PROC_POLL=null,PROC_SEEN={};
 function schedProcStatus(ms){clearTimeout(PROC_T);PROC_T=setTimeout(refreshProcStatus,ms==null?250:ms)}
 function procNamesOf(el){try{return (el.dataset.pstNames?JSON.parse(el.dataset.pstNames):[el.dataset.pst]).filter(Boolean)}catch(e){return[]}}
 let PROC_VIEW=null;
@@ -2659,13 +2668,19 @@ async function refreshProcStatus(){
   if(!names.length)return;
   let r;try{r=await api('/api/pipeline',{op:'proc_status',chapters:names.slice(0,400)})}catch(e){return}
   const it=r.items||{};let running=false;
-  const sum=list=>{let t=0,d=0,job=null,lg=0;list.forEach(n=>{const x=it[n];if(!x)return;t+=x.total||0;d+=x.done||0;lg+=x.legacy_pages||0;if(x.job&&!job)job=x.job});return{t,d,job,lg}};
+  const sum=list=>{let t=0,d=0,job=null,lg=0,err='',offer=false,jid='';list.forEach(n=>{const x=it[n];if(!x)return;t+=x.total||0;d+=x.done||0;lg+=x.legacy_pages||0;if(x.job&&!job)job=x.job;if(!err&&x.error){err=x.error;offer=!!x.offer_local;jid=x.job_id||''}});return{t,d,job,lg,err,offer,jid}};
   els.forEach(el=>{const a=sum(procNamesOf(el));const nx=el.nextElementSibling;const btn=nx&&nx.classList.contains('pproc')?nx:null;
     const panel=el.id==='procSt';
     el.classList.remove('done','part','run','none');
     if(panel){PROC_VIEW=a;renderPipeSteps()}
-    if(a.job){running=true;const j=a.job;el.textContent=j.stage==='queued'?'в очереди':`${j.from_scratch?'переобработка':'идёт'} ${j.done||0}/${j.total||0}`;el.classList.add('run');
+    if(a.job){running=true;const j=a.job;const cloud=j.backend==='cloud'||j.stage==='cloud'?' · облако':'';el.textContent=j.stage==='queued'?'в очереди':`${j.from_scratch?'переобработка':'идёт'} ${j.done||0}/${j.total||0}${cloud}`;el.classList.add('run');
       if(btn){btn.hidden=false;btn.disabled=true;btn.textContent='идёт…'}return}
+    if(a.err){el.textContent='не вышло';el.title=a.err;el.classList.add('part');
+      if(btn){btn.hidden=false;btn.disabled=false;btn.textContent='Обработать'}
+      if(a.offer&&a.jid&&!PROC_SEEN[a.jid]){PROC_SEEN[a.jid]=1;const names=procNamesOf(el);const again=!!(btn&&btn.dataset.again==='1');
+        if(confirm(a.err+'\n\nПосчитать дома на этом ПК?')){api('/api/pipeline',{op:'settings',backend:'local'}).then(()=>loadPipe()).then(()=>api('/api/pipeline',{op:'proc_start',chapters:names,from_scratch:again,confirm:again})).then(()=>schedProcStatus(300)).catch(e=>toast(e.message,true));}
+        else toast(a.err,true)}
+      return}
     if(!a.t){
       if(panel){el.textContent='не обработано';el.classList.add('none');el.title='Кеша обработки для этого пресета нет. Кнопка «Обработать» ставит страницы в очередь.';
         if(btn){btn.hidden=false;btn.disabled=!cur;btn.textContent='Обработать';btn.dataset.again=''}}
@@ -3363,6 +3378,7 @@ function upBackendSync(){const cloud=$('upBackend')&&$('upBackend').value==='clo
 if($('upBackend'))$('upBackend').onchange=upBackendSync;
 $('upSave').onclick=async()=>{try{const r=await api('/api/upscale',{op:'settings',values:{exe:$('upExe').value,models:$('upModels').value,model:$('upModel').value,factor:+$('upFactor').value,min_dpi:+$('upMinDpi').value,tile:+$('upTile').value,autosplit:$('upAuto').checked,backend:($('upBackend')&&$('upBackend').value)||'local',cloud_model:($('upCloudModel')&&$('upCloudModel').value)||'MangaJaNai-2x'}});toast('Настройки апскейла сохранены'+(r.problem?' (движок: '+r.problem+')':''));upLoad()}catch(e){toast(e.message,true)}};
 if($('pipePreset'))$('pipePreset').onchange=savePipePreset;
+if($('pipeBackend'))$('pipeBackend').onchange=savePipeBackend;
 if($('pipeRun'))$('pipeRun').onclick=()=>pipeProcess(false);
 if($('pipeScratch'))$('pipeScratch').onclick=()=>pipeProcess(true);
 bindPipeEditor();

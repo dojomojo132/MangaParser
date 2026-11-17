@@ -20,6 +20,10 @@ pip install -r requirements.txt
 python -m print_layout.server
 ```
 
+«Где обрабатывать» в панели: дома или облако `manga-pipeline-api` (`pipeline.backend`, по умолчанию дома).
+Токен — `%USERPROFILE%\.manga_pipeline_token` или `MANGA_PIPELINE_TOKEN`. Это отдельно от
+`upscale.backend` (только шаг 4×, `manga-upscale-api`). Подробнее в `print_layout/README.md`.
+
 Панель открывается на http://127.0.0.1:43125. На ПК Виталия есть `print-ui.bat`,
 `open-print-ui.ps1` и `restart-ui.ps1` (перезапуск только когда `/api/busy` свободен).
 
