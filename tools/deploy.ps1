@@ -7,7 +7,7 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\vgume\GrokTools\MangaParser_repo\tools\deploy.ps1 -Pr 12
   powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\vgume\GrokTools\MangaParser_repo\tools\deploy.ps1 -Ref main -InitBase
 
-  Шаги: fetch -> diff (последний задеплоенный коммит из D:\Git\MangaParser\.deployed_commit .. цель) -> исключения
+  Шаги: fetch -> diff (последний задеплоенный коммит из $StateDir\.deployed_commit, по умолчанию D:\Git\MangaParser\.deployed_commit .. цель) -> исключения
   (README.md, .gitignore, requirements.txt, tools/, всё из .gitignore, учётные файлы) -> проверка, что живые файлы
   не правили вручную -> smoke_api.py на копии кода цели (git worktree во %TEMP%, свой свободный порт);
   гейт — нет НОВЫХ FAIL относительно базы (база гоняется тем же smoke, результат кешируется) ->
@@ -16,6 +16,8 @@
   Удалённые в репозитории файлы в живой папке НЕ удаляются, только перечисляются.
   Принтеры, спулер и печать не трогаются. -DryRun: только список + smoke на копии, без подмены.
   Коды выхода: 0 — успех; 1 — ошибка/стоп без подмены; 2 — подмена откатена.
+  Живая панель с 16.11.2026: D:\Git\MangaParser\versions\mangaparser (-Live); там же restart-ui.ps1 и print_out
+  (ссылка на D:\Git\MangaParser\print_out). Старая D:\Git\MangaParser\print_layout — архив в backups, её не трогаем.
 #>
 param(
   [string]$Ref = 'main',
@@ -23,7 +25,8 @@ param(
   [switch]$DryRun,
   [switch]$InitBase,
   [int]$BusyTimeoutMin = 20,
-  [string]$Live = 'D:\Git\MangaParser',
+  [string]$Live = 'D:\Git\MangaParser\versions\mangaparser',
+  [string]$StateDir = 'D:\Git\MangaParser',
   [int]$Port = 43125
 )
 $ErrorActionPreference = 'Continue'
@@ -37,7 +40,7 @@ $bakSfx = '.bak-' + (Get-Date -Format 'yyyyMMdd-HHmm')
 $logDir = Join-Path $Live 'print_out\runlogs'
 New-Item -ItemType Directory -Force $logDir | Out-Null
 $LogFile = Join-Path $logDir "deploy_$stamp.log"
-$StateFile = Join-Path $Live '.deployed_commit'
+$StateFile = Join-Path $StateDir '.deployed_commit'
 $Coucou = 'C:\Users\vgume\Documents\GrokDock-coucou\send-event.ps1'
 $Session = "deploy-$stamp"
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
@@ -174,10 +177,11 @@ function Test-Live {
 
 # ---------------------------------------------------------------- 1. fetch и цель
 if ($Pr -gt 0) { $script:label = "PR #$Pr" }
-Log "deploy.ps1 repo=$Repo live=$Live ref=$Ref pr=$Pr dry=$DryRun init=$InitBase"
+Log "deploy.ps1 repo=$Repo live=$Live state=$StateFile ref=$Ref pr=$Pr dry=$DryRun init=$InitBase"
 $mode = ''; if ($DryRun) { $mode = ' (проверка)' }
 Coucou 'UserPromptSubmit' ("Деплой MangaParser: " + $script:label + $mode)
 if (-not (Test-Path -LiteralPath (Join-Path $Live 'print_layout\server.py'))) { Finish 1 "нет живого проекта $Live" }
+if (-not (Test-Path -LiteralPath (Join-Path $Live 'restart-ui.ps1'))) { Finish 1 "нет $Live\restart-ui.ps1" }
 
 $o = G fetch origin --prune; Log ("fetch: " + ($o -join ' | '))
 if ($script:grc -ne 0) { Finish 1 'git fetch не удался (сеть или вход gh)' }
