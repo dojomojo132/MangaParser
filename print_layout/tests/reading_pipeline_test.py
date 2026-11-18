@@ -49,7 +49,7 @@ def opts(kind: str, reading: str = "auto") -> L.Options:
 
 def fake_pipeline(cache: Path):
     """Конвейер «обработал» страницы: те же картинки, но в папке кеша (без .source.json), раскладку делегирует."""
-    def _try(chapter_dir, out_root, pages, opts, log=print, progress=None, name=None, labels=None, extra_manifest=None):
+    def _try(chapter_dir, out_root, pages, opts, log=print, progress=None, name=None, labels=None, extra_manifest=None, **_ignored):
         cache.mkdir(parents=True, exist_ok=True)
         new = []
         for k, p in enumerate(pages):
@@ -115,22 +115,33 @@ def test_halves(rtl: bool) -> None:
 def test_600(rtl: bool) -> None:
     with tempfile.TemporaryDirectory(prefix="rdg-") as raw:
         root = Path(raw)
-        recs = spread_recs(root / "cache")[:3]  # 001 | 002_L, затем одиночная 002_R
-        recs = [recs[0], recs[2], recs[1]] if rtl else recs
+        recs = spread_recs(root / "cache")
+        for rec in recs:
+            rec["preset"] = "samsung-laser"
+            rec["cache"] = {"index": "hit", "final": "hit"}
         pipe.process_files = lambda files, **kw: [dict(r) for r in recs]
         try:
             o = opts("normal")
             o.rtl = rtl
-            man = REAL_TRY(root / "ch", root / "out", [Path(recs[0]["src"])], o, log=quiet, name="b")
+            o.spreads_alone = True
+            pages = []
+            for rec in recs:
+                src = Path(rec["src"])
+                if src not in pages:
+                    pages.append(src)
+            man = REAL_TRY(root / "ch", root / "out", pages, o, log=quiet, name="b")
         finally:
             pipe.process_files = REAL_FILES
-        s1, s2 = man["sheet_list"]
-        first, second = s1["page_rects_px"]
-        assert (first[0] > second[0]) is rtl, s1["page_rects_px"]          # первая страница листа: справа при RTL
-        assert s1["left_to_right"] == (s1["pages"][::-1] if rtl else s1["pages"])
+        assert [len(s["page_rects_px"]) for s in man["sheet_list"]] == [1, 2, 1], man["sheet_list"]
+        lone = man["sheet_list"][0]
         mid = man["sheet_px"][0] // 2
-        assert (s2["page_rects_px"][0][0] >= mid) is rtl, s2["page_rects_px"]  # одиночная: в правой половине при RTL
-        print(f"ok: обычная 600 dpi, {'RTL: первая страница справа' if rtl else 'LTR: первая страница слева'}")
+        assert (lone["page_rects_px"][0][0] >= mid) is rtl, lone["page_rects_px"]
+        spread = man["sheet_list"][1]
+        placed = sorted(zip(spread["pages"], spread["page_rects_px"]), key=lambda item: item[1][0])
+        assert "левая" in placed[0][0], placed
+        assert "правая" in placed[1][0], placed
+        assert spread["left_to_right"] == (spread["pages"][::-1] if rtl else spread["pages"])
+        print(f"ok: обычная 600 dpi, разворот на своём листе, {'RTL' if rtl else 'LTR'}")
 
 
 if __name__ == "__main__":

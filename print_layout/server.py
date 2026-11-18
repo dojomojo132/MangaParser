@@ -1209,7 +1209,7 @@ def chapter_info(d, full: bool = False, lib: dict | None = None, rel: str | None
         info["page_thumbs"] = [f"/pthumb/{quote(name)}/{i}.jpg{_v}" for i in range(1, n + 1)]
         info["page_views"] = [f"/ppage/{quote(name)}/{i}.jpg{_v}" for i in range(1, info["pages"] + 1)]
         try:
-            info["page_files"] = [p.name for p in item_all_pages(d)]
+            info["page_files"] = [f"{p.parent.name}/{p.name}" for p in item_all_pages(d)]
         except Exception:  # noqa: BLE001
             info["page_files"] = []
         try:  # t335: какие страницы широкие (разворот, w>h) - подсветка и подтверждение для портретных; порядок половин по умолчанию
@@ -2235,8 +2235,12 @@ def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress, 
                 _swap_dir(new, work / nm, base, retire=note, chapter=nm)
             fp[mode] = key
             fp[mode + "_s"] = round(time.time() - t0, 1)
-            fpf.parent.mkdir(parents=True, exist_ok=True)
-            fpf.write_text(json.dumps(fp, ensure_ascii=False), encoding="utf-8")
+            from .jsonstore import read_resilient, write_json
+            prev, _warn, _blocked = read_resilient(fpf)
+            if isinstance(prev, dict):
+                for k, v in prev.items():
+                    fp.setdefault(k, v)
+            write_json(fpf, fp, backups=True)
             return {"problems": res.get("problems"), "reused": False, "force": force,
                     "reused_sheets": int(res.get("reused_sheets") or 0), "sheets": res.get("sheets")}
         finally:
@@ -2650,7 +2654,11 @@ def sig_set_override(name: str, n) -> None:
     p = _ps_path(name)
     if not p.parent.is_dir():
         raise ValueError("папка главы не найдена — сначала соберите")
-    d = _read_json(p) or {}
+    from .jsonstore import read_resilient, write_json
+    loaded, warn, blocked = read_resilient(p) if p.is_file() else ({}, "", False)
+    if blocked:
+        raise ValueError(warn or "файл настроек печати повреждён — не перезаписываю")
+    d = loaded if isinstance(loaded, dict) else {}
     if n in (None, "", "default"):
         if "signature_sheets" not in d:
             return
@@ -2662,7 +2670,7 @@ def sig_set_override(name: str, n) -> None:
         d["signature_sheets"] = n
     import datetime as _dt
     d["updated"] = _dt.datetime.now().isoformat(timespec="seconds")
-    p.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_json(p, d, backups=True)
 
 
 # ---------- t363: выравнивание контента по внешнему краю (сшивание) + ручной сдвиг, мм ----------
@@ -2807,14 +2815,24 @@ def _sess_path(name: str) -> Path:
 
 
 def _sess_load(name: str) -> dict:
-    return _read_json(_sess_path(name)) or {"active": None, "history": []}
+    from .jsonstore import read_resilient
+    data, warn, blocked = read_resilient(_sess_path(name))
+    if warn:
+        print("[session]", warn, flush=True)
+    if blocked or not isinstance(data, dict):
+        return {"active": None, "history": []}
+    data.setdefault("active", None)
+    data.setdefault("history", [])
+    return data
 
 
 def _sess_save(name: str, d: dict) -> None:
+    from .jsonstore import BLOCKED, write_json
     p = _sess_path(name)
-    tmp = p.with_name(SESSION_FILE + ".tmp")
-    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(p)
+    if str(p) in BLOCKED:
+        print("[session] не перезаписываю повреждённый файл", p.name, flush=True)
+        return
+    write_json(p, d, backups=True)
 
 
 def _chapter_of(dname: str) -> str:
@@ -4817,8 +4835,8 @@ def pipeline_api(body: dict | None = None) -> dict:
         names = body.get("pages") or body.get("files") or []
         allp = list_pages(d, include_excluded=True)
         if names:
-            want = set(names)
-            files = [p for p in allp if p.name in want or p.stem in want]
+            want = {str(x).replace("\\", "/") for x in names}
+            files = [p for p in allp if p.name in want or p.stem in want or f"{p.parent.name}/{p.name}" in want]
             if not files:
                 raise ValueError(f"страницы не найдены: {names}")
         else:
@@ -5206,7 +5224,14 @@ class H(BaseHTTPRequestHandler):
                 if sid and not re.fullmatch(r"ss-[0-9a-z-]+", sid):
                     raise ValueError("bad session id")
                 f = sd / f"{sid}.json" if sid else None
-                ss = (_read_json(f) or {}) if f else {}
+                if f and f.is_file():
+                    from .jsonstore import read_resilient
+                    loaded, warn, blocked = read_resilient(f)
+                    if blocked:
+                        raise ValueError(warn or "сессия повреждена — не перезаписываю")
+                    ss = loaded if isinstance(loaded, dict) else {}
+                else:
+                    ss = {}
                 if path.endswith("close"):
                     if not ss:
                         raise KeyError("нет сессии")
@@ -5241,9 +5266,8 @@ class H(BaseHTTPRequestHandler):
                     if body.get("leave"):
                         ss["left_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                 ss["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                tmp = f.with_suffix(".tmp")
-                tmp.write_text(json.dumps(ss, ensure_ascii=False, indent=1), encoding="utf-8")
-                tmp.replace(f)
+                from .jsonstore import write_json
+                write_json(f, ss, backups=True)
                 return self._json({"ok": True, "session": ss})
             if path == "/api/jobs/cancel":
                 j = JOBS.get(str(body.get("id")))

@@ -2346,7 +2346,7 @@ function showPages(){layStateUi(null);PSEL=new Set();PLAST=null;LK=null;VIEW='no
 
 /* t449: конвейер пресетов (по умолчанию старый путь) */
 let PIPE={active_preset:null,presets:[],page_overrides:{}};
-function pipePageKey(i){const files=(C0&&C0.page_files)||[];const ch=(C0&&C0.name)||cur;return ch&&files[i]?ch+'/'+files[i]:'';}
+function pipePageKey(i){const files=(C0&&C0.page_files)||[];const ch=(C0&&C0.name)||cur;const f=files[i]||'';if(!ch||!f)return '';return String(f).indexOf('/')>=0?f:(ch+'/'+f);}
 function pipePageSel(i){const key=pipePageKey(i);const cur=key&&PIPE.page_overrides[key]||'';
   const opts=['<option value="">как у главы</option>'].concat((PIPE.presets||[]).map(p=>`<option value="${p.id}"${cur===p.id?' selected':''}>${esc(p.label)}</option>`));
   return `<div class="pipepg" onclick="event.stopPropagation()"><select data-pk="${esc(key)}" title="пресет этой страницы">${opts.join('')}</select><button type="button" class="btn pprnt" data-pk="${esc(key)}" data-pi="${i+1}" title="Собрать превью этой страницы выбранным пресетом. На принтер не отправляется.">Превью</button></div>`;}
@@ -2359,6 +2359,14 @@ async function loadPipe(){try{PIPE=await api('/api/pipeline');const s=$('pipePre
   const scaleNote=PIPE.backend==='cloud'?'Облако считает моделью пресета. Множитель ниже — только для дома.':(PIPE.upscale_scale==1?'Дома апскейл выключен (×1).':('Дома: '+(PIPE.upscale_model||'модель')+' ×'+(PIPE.upscale_scale||4)+'.'));
   if($('pipeScaleNote'))$('pipeScaleNote').textContent=scaleNote;
   $('pipeHint').textContent=(PIPE.legacy!==false?'Сейчас старый путь (как до подмены). Выберите пресет, чтобы включить новый конвейер. Обработка страниц — кнопкой «Обработать». ':('Конвейер: '+((PIPE.presets.find(p=>p.id===PIPE.active_preset)||{}).label||PIPE.active_preset)+'. '))+where;
+  const libWarn=PIPE.library_warning||'';
+  let ban=document.getElementById('libWarn');
+  if(libWarn){
+    if(!ban){ban=document.createElement('div');ban.id='libWarn';ban.style.cssText='margin:8px 12px;padding:8px 10px;background:#fff3cd;color:#6a4b00;border-radius:8px;font-size:14px';
+      const host=document.getElementById('main');(host||document.body).prepend(ban);}
+    ban.textContent=libWarn;ban.hidden=false;
+    if(window._libWarn!==libWarn){window._libWarn=libWarn;toast(libWarn,true);}
+  }else if(ban) ban.hidden=true;
   renderPipeSteps();
 }catch(e){}}
 async function savePipePreset(){const v=$('pipePreset').value;await api('/api/pipeline',{op:'settings',active_preset:v||null});await loadPipe();toast(v?'Пресет конвейера: '+v:'Конвейер выключен, старый путь');}

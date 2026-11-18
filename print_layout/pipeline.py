@@ -20,7 +20,7 @@ from PIL import Image, ImageFilter
 
 Image.MAX_IMAGE_PIXELS = None
 
-from . import normalize
+from . import jsonstore, normalize
 from .descreen import descreen_pil_scaled, flatten_rgb, scale_s
 from .dither import apply_dither
 from .pipe_layout import (
@@ -458,15 +458,21 @@ class PipelineCache:
         self.pages.mkdir(parents=True, exist_ok=True)
 
     def load_state(self) -> dict:
-        if self.state_path.is_file():
-            return json.loads(self.state_path.read_text(encoding="utf-8"))
-        return {"active_preset": None, "page_overrides": {}}
+        if not self.state_path.is_file():
+            self._state_blocked = False
+            return {"active_preset": None, "page_overrides": {}}
+        data, _warn, blocked = jsonstore.read_resilient(self.state_path)
+        self._state_blocked = blocked
+        if not isinstance(data, dict):
+            return {"active_preset": None, "page_overrides": {}}
+        data.setdefault("active_preset", None)
+        data.setdefault("page_overrides", {})
+        return data
 
     def save_state(self, st: dict) -> None:
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.state_path.with_suffix(".json.part")
-        tmp.write_text(json.dumps(st, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, self.state_path)
+        if getattr(self, "_state_blocked", False):
+            return
+        jsonstore.write_json(self.state_path, st, backups=True)
 
     def get_page_preset(self, page_key: str, default: str) -> str:
         st = self.load_state()
@@ -540,11 +546,13 @@ class PipelineCache:
 
     def write_index(self, key: str, records: list, **meta) -> None:
         p = self.index_path(key)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".part")
-        tmp.write_text(json.dumps({**meta, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "records": records},
-                                  ensure_ascii=False, default=str) + "\n", encoding="utf-8")
-        os.replace(tmp, p)
+        if p.is_file():
+            try:
+                json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeError):
+                jsonstore.keep_broken(p)
+        payload = {**meta, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "records": records}
+        jsonstore.atomic_write_text(p, json.dumps(payload, ensure_ascii=False, default=str) + "\n")
 
     def clear_page_blobs_only_manifest(self, chapter: str, page_id: str) -> None:
         p = self.page_manifest_path(chapter, page_id)
@@ -773,42 +781,89 @@ def _src_memo_file(cache: "PipelineCache") -> Path:
     return cache.root / "index" / "_src_sha1.json"
 
 
+def _memo_store_keys(src: Path) -> list[str]:
+    src = Path(src)
+    keys: list[str] = []
+    for key in (str(src), os.path.normcase(os.path.abspath(str(src))), f"{src.parent.name}/{src.name}"):
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _stored_size(entry: dict) -> int | None:
+    if entry.get("size") is not None:
+        try:
+            return int(entry["size"])
+        except (TypeError, ValueError):
+            return None
+    head = str(entry.get("sig") or "").split("|", 1)[0]
+    try:
+        return int(head)
+    except ValueError:
+        return None
+
+
+def _lookup_stored_sha(src: Path, size: int) -> str | None:
+    for key in _memo_store_keys(src):
+        entry = _SRC_MEMO.get(key)
+        if isinstance(entry, dict) and entry.get("sha1") and _stored_size(entry) == int(size):
+            return str(entry["sha1"])
+    return None
+
+
+def _load_src_memo(cache: "PipelineCache") -> None:
+    data, _warn, _blocked = jsonstore.read_resilient(_src_memo_file(cache))
+    if isinstance(data, dict):
+        _SRC_MEMO.update(data)
+
+
+def _flush_src_memo(cache: "PipelineCache") -> None:
+    if not _SRC_MEMO_DIRTY[0]:
+        return
+    path = _src_memo_file(cache)
+    if str(path) in jsonstore.BLOCKED and not _SRC_MEMO:
+        return
+    jsonstore.write_json(path, _SRC_MEMO, backups=True)
+    _SRC_MEMO_DIRTY[0] = 0
+
+
 def src_sha1(cache: "PipelineCache", src: Path, compute: bool = True) -> str | None:
-    """sha1 исходника с памятью по (размер, mtime): статус главы не читает картинки целиком."""
+    """sha1 исходника. Статус не читает картинку: хватает размера, mtime диска F не обнуляет флаг.
+
+    Новый хеш сразу пишется в индекс путей, не дожидаясь конца задания.
+    """
     src = Path(src)
     st = src.stat()
     sig = f"{st.st_size}|{st.st_mtime_ns}"
-    key = str(src)
     with _SRC_LOCK:
         if _SRC_MEMO_ROOT[0] != str(cache.root):
             _SRC_MEMO.clear()
             _SRC_MEMO_ROOT[0] = str(cache.root)
-            try:
-                _SRC_MEMO.update(json.loads(_src_memo_file(cache).read_text(encoding="utf-8")))
-            except Exception:
-                pass
-        v = _SRC_MEMO.get(key)
-        if v and v.get("sig") == sig:
-            return v.get("sha1")
+            _load_src_memo(cache)
+        exact = _SRC_MEMO.get(str(src))
+        if isinstance(exact, dict) and exact.get("sig") == sig and exact.get("sha1"):
+            return str(exact["sha1"])
+        stored = _lookup_stored_sha(src, st.st_size)
+        if stored and not compute:
+            return stored
     if not compute:
         return None
-    h = sha1_file(src)
+    digest = sha1_file(src)
     with _SRC_LOCK:
-        _SRC_MEMO[key] = {"sig": sig, "sha1": h}
+        entry = {
+            "sig": sig, "sha1": digest, "size": int(st.st_size),
+            "page_key": f"{src.parent.name}/{src.name}",
+        }
+        for key in _memo_store_keys(src):
+            _SRC_MEMO[key] = entry
         _SRC_MEMO_DIRTY[0] += 1
-    return h
+        _flush_src_memo(cache)
+    return digest
 
 
 def src_memo_flush(cache: "PipelineCache") -> None:
     with _SRC_LOCK:
-        if not _SRC_MEMO_DIRTY[0]:
-            return
-        p = _src_memo_file(cache)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name(p.name + ".part")
-        tmp.write_text(json.dumps(_SRC_MEMO, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, p)
-        _SRC_MEMO_DIRTY[0] = 0
+        _flush_src_memo(cache)
 
 
 def prepare_halves(im: Image.Image, src_hash: str, preset: dict, split_spreads: bool,
@@ -915,7 +970,12 @@ def finish_after_upscale(
     rec["final_mode"] = cur_im.mode
     page_id = rec["page_id"]
     man_path = cache.page_manifest_path(chapter, page_id + "__" + preset_name)
-    man_path.write_text(json.dumps(rec, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+    if man_path.is_file():
+        try:
+            json.loads(man_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            jsonstore.keep_broken(man_path)
+    jsonstore.atomic_write_text(man_path, json.dumps(rec, ensure_ascii=False, indent=2, default=str) + "\n")
     rec["manifest"] = str(man_path)
     return rec
 
@@ -1105,6 +1165,8 @@ def render_sheet_pages(
     out_dir: Path,
     stem: str,
     box=None,
+    glue_mm: float | None = None,
+    margin_mm: float | None = None,
 ) -> dict:
     """Собрать один лист: ячейки Lanczos, Jarvis только на содержимое, метки порогом, PDF.
 
@@ -1115,7 +1177,7 @@ def render_sheet_pages(
     lp = step_params(preset, "layout")
     dpi = int(lp.get("dpi") or 600)
     stretch = float(lp.get("stretch_max") or 1.0)
-    g = geometry(dpi)
+    g = geometry(dpi, glue_mm=glue_mm, margin_mm=margin_mm)
     norm = norm_settings(preset)
     if not norm["on"]:
         box = None
@@ -1348,8 +1410,14 @@ def default_cache() -> PipelineCache:
     return PipelineCache(root, state_path=root / "state.json")
 
 
-def page_key_of(chapter: str, filename: str) -> str:
-    return f"{chapter}/{filename}"
+def page_key_of(chapter: str, filename: str, src: Path | None = None) -> str:
+    """Папка главы и имя файла. В склейке 001.png разных глав не совпадают.
+
+    Без src ключ прежний: «глава/файл» — уже посчитанный кеш одной главы от этого не меняется.
+    """
+    name = Path(filename).name
+    folder = Path(src).parent.name if src is not None else str(chapter or "")
+    return f"{folder}/{name}" if folder else name
 
 
 def effective_preset(page_key: str | None, fallback: str | None = None, cache: PipelineCache | None = None) -> str | None:
@@ -1476,6 +1544,11 @@ def api_state() -> dict:
         state["cloud"] = {"configured": bool(token_configured()), "base": base_url()}
     except Exception:
         pass
+    try:
+        from .library import last_warning
+        state["library_warning"] = last_warning()
+    except Exception:
+        state["library_warning"] = ""
     return state
 
 
@@ -1489,18 +1562,13 @@ def proc_cfg(live_config: dict | None = None) -> dict:
 
 
 def page_preset_for(src: Path, chapter: str, preset: str | None, cache: "PipelineCache") -> str | None:
-    """t468: пресет страницы. Ключ «глава/файл»; в томе/склейке (chapter = имя склейки) — ещё и ключ
-    родной главы страницы, чтобы выбранный на плитке пресет действовал и в склейке."""
+    """Пресет страницы. Ключ — папка исходника и имя файла, не имя склейки.
+
+    Общий ключ «склейка/001.png» больше не накрывает первые страницы всех глав.
+    Кеш картинок от этого не зависит: он по хешу байтов.
+    """
     src = Path(src)
-    pk = page_key_of(chapter, src.name)
-    alt = page_key_of(src.parent.name, src.name)
-    if alt != pk:
-        st = cache.load_state()
-        ov = dict((_read_full_config().get("pipeline") or {}).get("page_overrides") or {})
-        ov.update(st.get("page_overrides") or {})
-        if ov.get(pk) in (None, "") and ov.get(alt) not in (None, ""):
-            pk = alt
-    return effective_preset(pk, preset, cache)
+    return effective_preset(page_key_of(chapter, src.name, src), preset, cache)
 
 
 def pages_status(files: list[Path], *, chapter: str, preset: str | None = None) -> dict:
@@ -1531,7 +1599,7 @@ def pages_status(files: list[Path], *, chapter: str, preset: str | None = None) 
         if ok:
             done += 1
         else:
-            missing.append(src.name)
+            missing.append(f"{src.parent.name}/{src.name}")
     state = "none" if not total else ("done" if done == total else ("partial" if done else "todo"))
     return {"ok": True, "chapter": chapter, "total": total, "done": done, "legacy_pages": legacy,
             "presets": by_preset, "missing": missing[:40], "errors": errors[:5], "state": state,
@@ -1541,9 +1609,18 @@ def pages_status(files: list[Path], *, chapter: str, preset: str | None = None) 
 CLAIM_TTL = 1200  # секунд: дольше сторожа движка (15 мин), потом чужой захват можно забрать
 
 
-def claim_path(cache: PipelineCache, chapter: str, filename: str) -> Path:
-    safe = filename.replace("\\", "_").replace("/", "_").replace("..", "_")
-    return cache.root / "claims" / chapter / (safe + ".claim")
+def _claim_token(chapter: str, filename: str, src: Path | None = None) -> str:
+    return page_key_of(chapter, filename, src).replace("\\", "_").replace("/", "__").replace("..", "_")
+
+
+def claim_path(cache: PipelineCache, chapter: str, filename: str, src: Path | None = None) -> Path:
+    return cache.root / "claims" / (_claim_token(chapter, filename, src) + ".claim")
+
+
+def legacy_claim_path(cache: PipelineCache, chapter: str, filename: str) -> Path:
+    """Старый путь захвата: одна папка склейки и голое имя файла."""
+    safe = str(filename).replace("\\", "_").replace("/", "_").replace("..", "_")
+    return cache.root / "claims" / str(chapter) / (safe + ".claim")
 
 
 def _claim_owner() -> dict:
@@ -1558,34 +1635,87 @@ def _read_claim(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _pid_alive(pid) -> bool:
+    """Жив ли процесс. На Windows нулевой сигнал нельзя слать: os.kill(pid, 0) там убивает процесс."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 def _claim_live(data: dict | None, now: float | None = None) -> bool:
     if not data or not data.get("at"):
         return False
     now = time.time() if now is None else now
     try:
-        return now - float(data["at"]) < CLAIM_TTL
+        fresh = now - float(data["at"]) < CLAIM_TTL
     except (TypeError, ValueError):
         return False
+    if not fresh:
+        return False
+    host = data.get("host")
+    if host and host == socket.gethostname() and not _pid_alive(data.get("pid")):
+        return False
+    return True
 
 
-def try_claim(cache: PipelineCache, chapter: str, filename: str) -> bool:
-    """True — эта машина взяла страницу. False — её уже считает другая, захват ещё живой."""
-    path = claim_path(cache, chapter, filename)
+def _claim_paths(cache: PipelineCache, chapter: str, filename: str, src: Path | None = None) -> tuple[Path, Path]:
+    return claim_path(cache, chapter, filename, src), legacy_claim_path(cache, chapter, filename)
+
+
+def _release_if_stale(path: Path, me: dict) -> bool:
+    """True — файл держит чужой живой процесс. False — файла нет либо он снят."""
+    if not path.is_file():
+        return False
+    cur = _read_claim(path)
+    same = bool(cur and cur.get("host") == me["host"] and cur.get("pid") == me["pid"])
+    if cur is None or same or not _claim_live(cur):
+        try:
+            path.unlink()
+        except OSError:
+            return True
+        return False
+    return True
+
+
+def try_claim(cache: PipelineCache, chapter: str, filename: str, src: Path | None = None) -> bool:
+    """True — эта машина взяла страницу. False — её уже считает другой живой процесс."""
+    path, legacy = _claim_paths(cache, chapter, filename, src)
     path.parent.mkdir(parents=True, exist_ok=True)
     me = _claim_owner()
     for _ in range(3):
+        if _release_if_stale(legacy, me) or _release_if_stale(path, me):
+            return False
         try:
             fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            cur = _read_claim(path)
-            same = cur and cur.get("host") == me["host"] and cur.get("pid") == me["pid"]
-            if same or not _claim_live(cur):
-                try:
-                    path.unlink()
-                except OSError:
-                    return False
-                continue
-            return False
+            continue
         try:
             os.write(fd, json.dumps(me, ensure_ascii=False).encode("utf-8"))
         finally:
@@ -1594,27 +1724,38 @@ def try_claim(cache: PipelineCache, chapter: str, filename: str) -> bool:
     return False
 
 
-def release_claim(cache: PipelineCache, chapter: str, filename: str) -> None:
-    path = claim_path(cache, chapter, filename)
-    cur = _read_claim(path)
+def release_claim(cache: PipelineCache, chapter: str, filename: str, src: Path | None = None) -> None:
     me = _claim_owner()
-    if cur and cur.get("host") == me["host"] and cur.get("pid") == me["pid"]:
-        try:
-            path.unlink()
-        except OSError:
-            pass
+    for path in _claim_paths(cache, chapter, filename, src):
+        cur = _read_claim(path)
+        if cur and cur.get("host") == me["host"] and cur.get("pid") == me["pid"]:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def _foreign_busy(cache: PipelineCache, chapter: str, filename: str, src: Path | None = None) -> dict | None:
+    me = _claim_owner()
+    for path in _claim_paths(cache, chapter, filename, src):
+        cur = _read_claim(path)
+        if not cur or not _claim_live(cur):
+            continue
+        if cur.get("host") == me["host"] and cur.get("pid") == me["pid"]:
+            continue
+        return cur
+    return None
 
 
 def wait_foreign_claim(cache: PipelineCache, chapter: str, filename: str, log=None,
-                       cancelled: Callable[[], bool] | None = None) -> None:
-    """Ждать, пока чужая машина допишет страницу или её захват протухнет."""
-    path = claim_path(cache, chapter, filename)
+                       cancelled: Callable[[], bool] | None = None, src: Path | None = None) -> None:
+    """Ждать, пока чужой живой процесс допишет страницу. Мёртвый процесс на этом компьютере не ждём."""
     told = False
     while True:
         if cancelled and cancelled():
             raise RuntimeError("отменено")
-        cur = _read_claim(path)
-        if not _claim_live(cur):
+        cur = _foreign_busy(cache, chapter, filename, src)
+        if not cur:
             return
         if log and not told:
             log(f"  {filename}: считает {cur.get('host')} — жду общий кеш")
@@ -1677,20 +1818,20 @@ def process_files(files: list[Path], *, chapter: str, preset: str | None = None,
         if cancelled and cancelled():
             raise RuntimeError("отменено")
         src = Path(src)
-        pk = page_key_of(chapter, src.name)
+        pk = page_key_of(chapter, src.name, src)
         name = page_preset_for(src, chapter, preset, cache)
         if not name:
             if skip_legacy:  # t468: страница со «старым путём» в задании обработки просто пропускается
                 return None
             raise ValueError("пресет не выбран (режим «как сейчас» пайплайн не гоняет)")
-        owned = try_claim(cache, chapter, src.name)
+        owned = try_claim(cache, chapter, src.name, src=src)
         if not owned and from_scratch:
             if say:
                 say(f"  {src.name}: уже считает другая машина, с нуля здесь не дублирую")
             return None
         if not owned:
-            wait_foreign_claim(cache, chapter, src.name, log=say, cancelled=cancelled)
-            owned = try_claim(cache, chapter, src.name)
+            wait_foreign_claim(cache, chapter, src.name, log=say, cancelled=cancelled, src=src)
+            owned = try_claim(cache, chapter, src.name, src=src)
         if not owned:
             if say:
                 say(f"  {src.name}: захват всё ещё у другой машины — пропускаю")
@@ -1704,7 +1845,7 @@ def process_files(files: list[Path], *, chapter: str, preset: str | None = None,
             )
         finally:
             if owned:
-                release_claim(cache, chapter, src.name)
+                release_claim(cache, chapter, src.name, src=src)
 
     parallel = engine_hook is None and _cloud_pool(cfg, preset) and len(files) > 1
     # Дома: один ncnn на пачку и доводка предыдущей страницы, пока видеокарта считает следующую.
@@ -1788,8 +1929,158 @@ def _cloud_pool(cfg: dict, preset: str | None) -> bool:
 
 
 
+class CacheIncomplete(RuntimeError):
+    """Кеш страниц неполный. Сборка не смешивает половинки и сырые развороты."""
+
+
+def cache_record_miss(rec: dict) -> bool:
+    """Нет кеша только если сборка сама так пометила. Совпадение путей ещё не значит сырой исходник."""
+    info = rec.get("cache") or {}
+    return info.get("skipped") == "cache_only" or info.get("index") == "miss"
+
+
+def _plain_page(path: Path) -> bool:
+    from .layout import BLANK_NAME, COVER_NAME
+    return Path(path).name in (COVER_NAME, BLANK_NAME)
+
+
+def _plain_rec(path: Path) -> dict:
+    path = Path(path)
+    return {
+        "src": str(path), "final_path": str(path), "page_id": path.stem, "side": None,
+        "cache": {"index": "plain"}, "kind": path.name,
+    }
+
+
+def _unit_wide(unit: list[dict]) -> bool:
+    if any(rec.get("side") in ("L", "R") for rec in unit):
+        return True
+    for rec in unit:
+        size = rec.get("src_size") or rec.get("in_size")
+        if isinstance(size, (list, tuple)) and len(size) >= 2 and size[0] > size[1]:
+            return True
+    return False
+
+
+def _sheet_sources(pages, opts, cover_path: Path | None) -> tuple[str, list[Path]]:
+    from .layout import BLANK_NAME, COVER_NAME
+    content = [Path(p) for p in pages if Path(p).name not in (COVER_NAME, BLANK_NAME)]
+    blanks = [Path(p) for p in pages if Path(p).name == BLANK_NAME]
+    mode = getattr(opts, "cover", "none") or "none"
+    if cover_path and mode == "first":
+        return "first", [Path(cover_path)] + content + blanks
+    return ("separate" if cover_path and mode == "separate" else "none"), content + blanks
+
+
+def plan_a4_sheets(sources, recs, opts) -> list[list[dict]]:
+    """Листы по тому же правилу, что обычная раскладка: обложка, разворот отдельно, пары портретов.
+
+    Разворот, уже разрезанный в кеше, остаётся одним источником. Чужая страница к его половине не прилипает.
+    Нет кеша хотя бы у одной страницы — сборка останавливается, сырой файл в пару не кладётся.
+    """
+    by_src: dict[str, list] = {}
+    for rec in recs:
+        by_src.setdefault(str(Path(rec.get("src") or "")), []).append(rec)
+    units: list[list[dict]] = []
+    missing: list[str] = []
+    for src in sources:
+        src = Path(src)
+        if _plain_page(src):
+            units.append([_plain_rec(src)])
+            continue
+        got = by_src.get(str(src)) or []
+        if not got or any(cache_record_miss(rec) for rec in got):
+            missing.append(f"{src.parent.name}/{src.name}")
+            continue
+        units.append(list(got))
+    if missing:
+        show = ", ".join(missing[:8])
+        more = f" и ещё {len(missing) - 8}" if len(missing) > 8 else ""
+        raise CacheIncomplete(
+            "Сборка остановлена: нет обработанного кеша у "
+            f"{len(missing)} стр. ({show}{more}). "
+            "Нажмите «Обработать» и дождитесь конца — сырой файл в пару не подставляю, чтобы листы не съехали."
+        )
+    groups: list[list[dict]] = []
+    if not bool(getattr(opts, "spreads_alone", False)):
+        buf: list[list[dict]] = []
+        for unit in units:
+            buf.append(unit)
+            if len(buf) == 2:
+                groups.append([rec for unit in buf for rec in unit])
+                buf = []
+        if buf:
+            groups.append([rec for unit in buf for rec in unit])
+        return groups
+    cur: list[list[dict]] = []
+
+    def flush() -> None:
+        nonlocal cur
+        if cur:
+            groups.append([rec for unit in cur for rec in unit])
+            cur = []
+
+    for unit in units:
+        if _unit_wide(unit):
+            flush()
+            groups.append(list(unit))
+        else:
+            cur.append(unit)
+            if len(cur) == 2:
+                flush()
+    flush()
+    return groups
+
+
+def _stitch_halves(unit: list[dict], dest: Path) -> dict:
+    frames = []
+    for rec in unit:
+        with Image.open(rec["final_path"]) as im:
+            im.load()
+            frames.append(im.convert("L").copy())
+    width = sum(im.width for im in frames)
+    height = max(im.height for im in frames)
+    canvas = Image.new("L", (max(1, width), max(1, height)), 255)
+    x = 0
+    for im in frames:
+        canvas.paste(im, (x, (height - im.height) // 2))
+        x += im.width
+        im.close()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(dest)
+    rec = dict(unit[0])
+    rec["final_path"] = str(dest)
+    rec["side"] = None
+    rec["page_id"] = Path(str(unit[0].get("src") or "page")).stem
+    return rec
+
+
+def present_group(group: list[dict], work: Path) -> list[dict]:
+    """Один источник — одна ячейка, кроме разворота на своём листе: там левая и правая половины."""
+    units: list[list[dict]] = []
+    for rec in group:
+        if units and units[-1][0].get("src") == rec.get("src"):
+            units[-1].append(rec)
+        else:
+            units.append([rec])
+    if len(units) == 1:
+        return units[0][:2]
+    out = []
+    for i, unit in enumerate(units):
+        if len(unit) == 1:
+            out.append(unit[0])
+        else:
+            out.append(_stitch_halves(unit, Path(work) / f"stitch-{i}-{Path(str(unit[0].get('src') or 'page')).stem}.png"))
+    return out[:2]
+
+
+def sheet_geometry(opts, dpi: int = 600):
+    """Геометрия листа 600 dpi с полями и склейкой из панели (opts после apply_size)."""
+    return geometry(int(dpi), glue_mm=getattr(opts, "glue_mm", None), margin_mm=getattr(opts, "margin_mm", None))
+
+
 def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=None,
-                      name=None, labels=None, extra_manifest=None, reuse_from=None):
+                      name=None, labels=None, extra_manifest=None, reuse_from=None, cover_meta=None):
     """Если пайплайн активен: обработать страницы. Для max_a4 + ordinary — собрать 600 dpi + Jarvis/серый PDF.
     Иначе вернуть {"delegate": True, "pages", "labels"} — старый render уже по готовым файлам (без второго descreen).
     """
@@ -1843,27 +2134,40 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
         _log(f"  pipeline: страницы обработаны; раскладка {size}/{imp} остаётся на старом пути (300 dpi, без Jarvis)")
         return {"delegate": True, "pages": new_pages, "labels": new_labels}
 
-    # --- 600 dpi max A4 ---
-    from .layout import Options as _O
-    # apply_size may set glue etc.
+    # --- 600 dpi: та же раскладка, что у обычного пути (обложка, разворот, склейка и поля панели) ---
     try:
         opts = apply_size(opts, log)
     except Exception:
         pass
+    cover_info = None
+    cover_path = None
+    mode, seq = _sheet_sources(pages, opts, None)
+    plan_a4_sheets(seq, recs, opts)  # неполный кеш — сразу, до обложки и сети
     out = Path(out_root) / name
+    if getattr(opts, "cover", "none") not in ("none", "", None):
+        (out / "sheets").mkdir(parents=True, exist_ok=True)
+        from .cover import make_cover
+        from .layout import cover_size
+        bases = [p for p in new_pages if not _plain_page(p)] or list(src_pages)
+        cover_info = make_cover(
+            chapter_dir, bases, out, cover_size(bases, opts), getattr(opts, "cover_style", "classic"),
+            getattr(opts, "cover_page", None), getattr(opts, "cover_art", None),
+            online=bool(getattr(opts, "cover_online", True)), log=_log,
+            art_region=getattr(opts, "cover_crop", None), meta_extra=cover_meta,
+        )
+        from .layout import COVER_NAME
+        cover_path = out / COVER_NAME
+        cover_info["path"] = COVER_NAME
+        mode, seq = _sheet_sources(pages, opts, cover_path)
+    groups = plan_a4_sheets(seq, recs, opts)
+    if mode == "separate" and cover_path is not None:
+        groups.insert(0, [_plain_rec(cover_path)])
     (out / "sheets").mkdir(parents=True, exist_ok=True)
     (out / "previews").mkdir(parents=True, exist_ok=True)
+    groups = [present_group(g, out / "sheets") for g in groups]
     t0 = _time.time()
     cfg = _read_full_config()
-    # default chapter preset
-    ch_preset = active_preset(cfg)
-    cache = default_cache()
-    # group 2-up, spreads already split so should be portrait
-    groups = []
-    i = 0
-    while i < len(recs):
-        groups.append(recs[i:i + 2])
-        i += 2
+    ch_preset = active_preset(cfg) or next((r.get("preset") for r in recs if r.get("preset")), "samsung-laser")
     from .layout import layout_reuse_plan, copy_reused_sheet, _load_layout_manifest, _norm_raw
     preset0 = get_preset(cfg if (cfg.get("pipeline") or {}).get("presets") else {"pipeline": {"presets": builtin_presets()}}, ch_preset)
     box0 = build_box(recs, preset0)
@@ -1923,6 +2227,7 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
         info = render_sheet_pages(
             grp, preset=preset, title=title, labels=labs, slots=slots,
             out_dir=out / "sheets", stem=f"{name}_sheet{si:02d}", box=norm_boxes[sheet_dpi],
+            glue_mm=getattr(opts, "glue_mm", None), margin_mm=getattr(opts, "margin_mm", None),
         )
         # copy preview into previews/
         import shutil
@@ -2005,7 +2310,7 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
              f"{norm_man['margins_mm']['left']} / {norm_man['margins_mm']['top']} мм (бок / верх-низ)")
     manifest = {"chapter": name, "source": str(chapter_dir), **(extra_manifest or {}),
                 "pages": len(new_pages), "sheets": len(groups),
-                "expected_sheets": len(groups), "cover": None,
+                "expected_sheets": len(groups), "cover": cover_info,
                 "sheet_px": [g.sheet_w, g.sheet_h], "dpi": 600,
                 "pdf": pdf.name, "contact": contact.name, "warnings": warnings,
                 "options": asdict(opts) if hasattr(opts, "__dataclass_fields__") else {},
@@ -2017,7 +2322,7 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
                 "sheet_list": sheets_meta, "reused_sheets": reused_n, "code_ver": CODE_VER, "cfg_fp": cfg_fp(),
                 "upscale": upscale.pages_fp(new_pages),
                 "pipeline": pipe_fp}
-    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    jsonstore.write_json(out / "manifest.json", manifest, backups=False)
     if progress:
         progress("layout", len(groups), len(groups))
     if reused_n and log:

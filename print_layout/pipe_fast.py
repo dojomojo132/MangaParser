@@ -234,13 +234,13 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
             pass
 
     def finish_source(i: int, records: list, preset_name: str, src_hash: str, steps_fp: str, ikey: str,
-                      owned_name: str | None) -> None:
+                      owned_name: str | None, owned_src: str | None = None) -> None:
         try:
             cache.write_index(ikey, records, src_hash=src_hash, steps_fp=steps_fp, preset=preset_name)
         except Exception as e:
             say(f"  индекс обработки не записан: {e}")
         if owned_name:
-            P.release_claim(cache, chapter, owned_name)
+            P.release_claim(cache, chapter, owned_name, src=Path(owned_src) if owned_src else None)
         slots[i] = records
         with state_lock:
             done_n[0] += 1
@@ -260,7 +260,8 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                     board.complete_all(item["i"])
                     slots[item["i"]] = item["records"]
                     if item.get("owned"):
-                        P.release_claim(cache, chapter, item["owned"])
+                        owned_src = item.get("owned_src")
+                        P.release_claim(cache, chapter, item["owned"], src=Path(owned_src) if owned_src else None)
                     with state_lock:
                         done_n[0] += 1
                     publish_done()
@@ -281,14 +282,15 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                 )
                 board.mark(item["i"], "curve_b")
                 board.mark(item["i"], "finish")
-                bag = acc.setdefault(item["i"], {"recs": [None] * item["n"], "owned": None})
+                bag = acc.setdefault(item["i"], {"recs": [None] * item["n"], "owned": None, "owned_src": None})
                 if item.get("owned"):
                     bag["owned"] = item["owned"]
+                    bag["owned_src"] = item.get("owned_src")
                 bag["recs"][item["hi"]] = rec
                 if all(r is not None for r in bag["recs"]):
                     finish_source(
                         item["i"], bag["recs"], item["preset_name"], item["src_hash"],
-                        item["steps_fp"], item["ikey"], bag.get("owned"),
+                        item["steps_fp"], item["ikey"], bag.get("owned"), bag.get("owned_src"),
                     )
         except Exception as e:
             err.append(e)
@@ -361,7 +363,7 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
             for i, src in enumerate(files):
                 control.checkpoint()
                 src = Path(src)
-                pk = P.page_key_of(chapter, src.name)
+                pk = P.page_key_of(chapter, src.name, src)
                 name = P.page_preset_for(src, chapter, preset, cache)
                 if not name:
                     if skip_legacy:
@@ -369,14 +371,14 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                         continue
                     raise ValueError("пресет не выбран (режим «как сейчас» пайплайн не гоняет)")
                 page_preset = P.get_preset(cfg, name)
-                owned = P.try_claim(cache, chapter, src.name)
+                owned = P.try_claim(cache, chapter, src.name, src=src)
                 if not owned and from_scratch:
                     say(f"  {src.name}: уже считает другая машина, с нуля здесь не дублирую")
                     gpu_q.put({"kind": "skip", "i": i})
                     continue
                 if not owned:
-                    P.wait_foreign_claim(cache, chapter, src.name, log=say, cancelled=control.cancelled)
-                    owned = P.try_claim(cache, chapter, src.name)
+                    P.wait_foreign_claim(cache, chapter, src.name, log=say, cancelled=control.cancelled, src=src)
+                    owned = P.try_claim(cache, chapter, src.name, src=src)
                 if not owned:
                     say(f"  {src.name}: захват всё ещё у другой машины — пропускаю")
                     gpu_q.put({"kind": "skip", "i": i})
@@ -391,7 +393,7 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                         got = cache.read_index(ikey)
                         if got:
                             say(f"  {src.name}: из кеша обработки ({len(got)} стр.)")
-                            gpu_q.put({"kind": "cached", "i": i, "owned": src.name,
+                            gpu_q.put({"kind": "cached", "i": i, "owned": src.name, "owned_src": str(src),
                                        "records": _cached_records(got, src, pk, chapter, name)})
                             handed = True
                             continue
@@ -426,6 +428,7 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                             "need_up": plan["need_up"], "up_hash": plan["up_hash"], "preset": page_preset,
                             "preset_name": name, "src_hash": src_hash, "steps_fp": steps_fp, "ikey": ikey,
                             "owned": src.name if hi == 0 else None,
+                            "owned_src": str(src) if hi == 0 else None,
                         }
                         if not plan["need_up"]:
                             rec["cache"]["upscale"] = "skip"
@@ -453,7 +456,7 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                     handed = True
                 finally:
                     if owned and not handed:
-                        P.release_claim(cache, chapter, src.name)
+                        P.release_claim(cache, chapter, src.name, src=src)
         except Exception as e:
             err.append(e)
         finally:
