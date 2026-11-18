@@ -767,7 +767,7 @@ html.lvblur{--cblur:14px}
     <div class="sec" id="pmodeSec"><div class="seg" id="pmode" style="width:100%"><button data-v="pages" class="on" style="flex:1">Печать страниц</button><button data-v="proc" style="flex:1">Обработка</button><button data-v="cover" style="flex:1">Печать обложки</button><button data-v="printer" style="flex:1">Настройки принтера</button></div></div>
     <div class="sec" id="cvSec" style="display:none">
       <h3>Печать обложки</h3>
-      <div class="cnote" style="margin-bottom:6px">задняя | корешок | лицевая · свои настройки у каждой главы</div>
+      <div class="cnote" id="cvLead" style="margin-bottom:6px">задняя | корешок | лицевая · свои настройки у каждой главы</div>
       <div class="row"><label>Плотность бумаги</label><select id="cvGsm"><option value="80">80 г/м² (≈0,10 мм)</option><option value="90">90 г/м² (≈0,11 мм)</option><option value="100">100 г/м² (≈0,12 мм)</option><option value="120">120 г/м² (≈0,15 мм)</option><option value="160">160 г/м² (≈0,20 мм)</option></select></div>
       <div class="ohint" id="cvRec"></div>
       <div class="row"><label>Толщина корешка, мм</label><input id="cvSpine" class="num" type="number" min="0" max="60" step="0.1" placeholder="авто" style="width:90px"></div>
@@ -807,6 +807,24 @@ html.lvblur{--cblur:14px}
       <div class="ohint" id="cvInnerHint" style="display:none">Второй проход: сначала печатается внешняя сторона. Затем возьмите лист из выходного лотка и вставьте его обратно по инструкции, которая появится после печати внешней стороны (ручной дуплекс MP220: переворот по длинному краю, как для страниц). Разметка зеркальная - линии сгиба совпадут с корешком.</div>
       </details>
       <input type="file" id="cvFile" accept="image/*" style="display:none">
+      <div class="seg" id="cvMode" style="width:100%;margin-top:8px" title="Целиком — один лист, как сейчас. На двух листах — лицо с корешком и оборот отдельно, под переплётный картон.">
+        <button type="button" data-v="whole" class="on" style="flex:1">Целиком</button>
+        <button type="button" data-v="case" style="flex:1">На двух листах под картон</button>
+      </div>
+      <div id="cvCaseBox" style="display:none">
+        <div class="ohint">Формат книги — ширина лица и оборота выше, высота из сборки. Корешок — поле «Толщина корешка».</div>
+        <div class="row" title="Лист, на котором печатается каждый кусок. Печать из панели — A4; A3 и A5 отдаются PDF."><label>Формат листа</label><select id="cvCaseSheet"><option value="A4">A4</option><option value="A3">A3</option><option value="A5">A5</option></select></div>
+        <div class="row" title="Толщина переплётного картона. На размеры зон не влияет, пишется в легенде."><label>Картон, мм</label><input id="cvCaseBoard" type="number" min="0.5" max="6" step="0.1" placeholder="2" style="width:70px"></div>
+        <div class="row" title="Зазор между крышкой и корешком (шарнир, расстав). Картон туда не кладётся."><label>Шарнир, мм</label><input id="cvCaseHinge" type="number" min="0" max="20" step="0.5" placeholder="7" style="width:70px"></div>
+        <div class="row" title="Запас бумаги, который загибается за край картона."><label>Загиб, мм</label><input id="cvCaseTurn" type="number" min="0" max="40" step="0.5" placeholder="15" style="width:70px"></div>
+        <div class="row" title="Нахлёст на стыке двух листов, чтобы склеить их в одну развёртку."><label>Клапан, мм</label><input id="cvCaseFlapW" type="number" min="0" max="30" step="0.5" placeholder="10" style="width:70px"></div>
+        <div class="row" title="Картинка за линией реза, чтобы после обрезки не вылезла белая кромка."><label>Вылет, мм</label><input id="cvCaseBleed" type="number" min="0" max="10" step="0.5" placeholder="3" style="width:70px"></div>
+        <div class="row" title="Непечатаемая кромка принтера. Метки и легенда остаются внутри неё."><label>Поля принтера, мм</label><input id="cvCaseMargin" type="number" min="0" max="25" step="0.5" placeholder="5" style="width:70px"></div>
+        <div class="row" title="Насколько картонная крышка больше блока: спереди по ширине, сверху и снизу по высоте."><label>Кант, мм</label><input id="cvCaseKant" type="number" min="0" max="15" step="0.5" placeholder="3" style="width:70px"></div>
+        <div class="row" title="Нахлёст продолжает картинку, стык почти не виден. Светлая полоса — просто поле под клей."><label>Клапан</label><select id="cvCaseFlapStyle"><option value="overlap">нахлёст изображения</option><option value="strip">светлая полоса</option></select></div>
+        <div class="row" title="Если лицо вместе с корешком шире листа — перенести корешок на лист оборота."><label>Корешок на листе оборота</label><label class="switch"><input type="checkbox" id="cvCaseSplit"><i></i></label></div>
+        <div class="ohint" id="cvCaseWarn"></div>
+      </div>
       <button class="btn primary" id="cvBuild" style="width:100%;margin-top:8px">Собрать обложку</button>
       <div class="cnote" id="cvInfo" style="margin-top:6px"></div>
       <h3 style="margin-top:10px">Печать обложки</h3>
@@ -3268,7 +3286,7 @@ function cvShow(){if(!CV)return;const s=CV.settings,r=CV.rec;
       (sm.text?` · кегль ${sm.font_mm} мм${sm.lines>1?', 2 строки':''}, влезает целиком`:'')+(sm.warn?`<br><span style="color:#ff9d5c">⚠ ${esc(sm.warn)}</span>`:'');
     $('cvSpineTextReset').style.display=stx.custom?'':'none'}
   $('cvRead').value=s.reading||'auto';const rd=CV.reading||{};$('cvReadInfo').innerHTML=`Сейчас: <b>${rd.direction==='rtl'?'справа налево':'слева направо'}</b> — ${esc(rd.label||rd.source||'')}`+(rd.direction==='rtl'?' · лицевая слева, задняя справа':' · задняя слева, лицевая справа');
-  cvOpts('cvInner',s.inner,'inner');$('cvPrInner').style.display=s.inner?'':'none';$('cvGlueRow').style.display=s.inner==='marks'?'':'none';$('cvInnerHint').style.display=s.inner?'':'none';$('cvGlue').value=(s.glue_mm??'');$('cvExW').value=(s.side_extra_mm??'');$('cvExH').value=(s.side_extra_h_mm??'');$('cvFrontW').value=(s.panel_front_w_mm??'');$('cvBackW').value=(s.panel_back_w_mm??'');if($('cvBandStyle'))$('cvBandStyle').value=(s.band_style||'hatch');if($('cvBandColor'))$('cvBandColor').value=(s.band_color||'spine');if($('cvBandDiv'))$('cvBandDiv').checked=!!s.band_divider;if(typeof cvPanelCheck==='function')cvPanelCheck();cvSlotsShow()}
+  cvOpts('cvInner',s.inner,'inner');$('cvPrInner').style.display=s.inner?'':'none';$('cvGlueRow').style.display=s.inner==='marks'?'':'none';$('cvInnerHint').style.display=s.inner?'':'none';$('cvGlue').value=(s.glue_mm??'');$('cvExW').value=(s.side_extra_mm??'');$('cvExH').value=(s.side_extra_h_mm??'');$('cvFrontW').value=(s.panel_front_w_mm??'');$('cvBackW').value=(s.panel_back_w_mm??'');if($('cvBandStyle'))$('cvBandStyle').value=(s.band_style||'hatch');if($('cvBandColor'))$('cvBandColor').value=(s.band_color||'spine');if($('cvBandDiv'))$('cvBandDiv').checked=!!s.band_divider;if(typeof cvPanelCheck==='function')cvPanelCheck();cvSlotsShow();cvCaseShow()}
 /* t303: выбор лицевой/корешка/задней по миниатюрам страниц (пикер как в t290) */
 
 function cvPanelVal(id, fallback){const e=$(id);if(!e)return fallback;const v=e.value;if(v===''||v==null)return fallback;const n=parseFloat(v);return isFinite(n)?n:fallback}
@@ -3301,7 +3319,36 @@ function cvPick(k){if(!CV||!cur)return;const n=CV.total_pages,ex=[];
   ov.querySelectorAll('.cvextra [data-v]').forEach(b=>b.onclick=()=>pick(b.dataset.v));
   ov.querySelectorAll('.tcvpg').forEach(t=>t.onclick=()=>pick(t.dataset.v))}
 document.querySelectorAll('#cvSlots [data-pk]').forEach(b=>b.onclick=()=>cvPick(b.dataset.pk));
+function cvCaseNum(id){const e=$(id);if(!e)return null;const v=e.value;return v===''||v==null?null:+v}
+function cvCaseSet(id,v){const e=$(id);if(!e||document.activeElement===e)return;e.value=(v==null||v==='')?'':v}
+function cvCaseShow(){if(!CV||!CV.settings)return;const s=CV.settings,on=s.cover_mode==='case';
+  setSeg('cvMode',on?'case':'whole');
+  const box=$('cvCaseBox');if(box)box.style.display=on?'':'none';
+  if($('cvLead'))$('cvLead').textContent=on?'два листа под картон: лицо+корешок и оборот, клапан на стыке':'задняя | корешок | лицевая · свои настройки у каждой главы';
+  if($('cvPrOuter'))$('cvPrOuter').textContent=on?'Печать: два листа под картон':'Печать: внешняя сторона';
+  if(on&&$('cvPrInner'))$('cvPrInner').style.display='none';
+  cvCaseSet('cvCaseBoard',s.case_board_mm);cvCaseSet('cvCaseHinge',s.case_hinge_mm);cvCaseSet('cvCaseTurn',s.case_turn_mm);
+  cvCaseSet('cvCaseFlapW',s.case_flap_mm);cvCaseSet('cvCaseBleed',s.case_bleed_mm);cvCaseSet('cvCaseMargin',s.case_margin_mm);cvCaseSet('cvCaseKant',s.case_kant_mm);
+  if($('cvCaseSheet')&&document.activeElement!==$('cvCaseSheet'))$('cvCaseSheet').value=s.case_sheet||'A4';
+  if($('cvCaseFlapStyle')&&document.activeElement!==$('cvCaseFlapStyle'))$('cvCaseFlapStyle').value=s.case_flap||'overlap';
+  if($('cvCaseSplit'))$('cvCaseSplit').checked=s.case_split==='back_spine';
+  const ws=((CV.lastBuild&&(CV.lastBuild.case||(CV.lastBuild.mode==='case'&&CV.lastBuild.info)))||{}).warnings||[];
+  if($('cvCaseWarn'))$('cvCaseWarn').innerHTML=ws.map(w=>esc(w.text)).join('<br>');
+}
+function cvGridCase(j){const g=$('grid');const c=j.case||j.info||{};const labs=c.sheets||[];
+  const warn=(c.warnings||[]).map(w=>`<div class="ohint" style="color:#ff9d5c;grid-column:1/-1">${esc(w.text)}</div>`).join('');
+  const sh=c.sheet||{};const ori=sh.orientation==='landscape'?'альбомный':'книжный';
+  const l1=(labs[0]&&labs[0].label)||'Лист 1';const l2=(labs[1]&&labs[1].label)||'Лист 2';
+  const board=c.board||{};const cut=c.cut_mm||{};
+  g.innerHTML=`<div class="exbar"><span><b>Обложка на картоне</b> · ${esc(sh.name||'A4')} ${ori} · ${c.dpi||300} dpi · корешок ${c.spine_mm??'–'} мм</span><span class="sp"></span>`+
+    (j.pdf?`<a class="btn" href="${j.pdf}" target="_blank">PDF</a>`:'')+(j.png?`<a class="btn" href="${j.png}" target="_blank">лист 1</a>`:'')+(j.png2?`<a class="btn" href="${j.png2}" target="_blank">лист 2</a>`:'')+`</div>`+
+    `<div style="grid-column:1/-1"><div class="cnote"><b>${esc(l1)}</b></div><img class="cvimg" src="${j.preview}" style="width:100%;border:1px solid var(--line);background:#fff" alt="лист 1"></div>`+
+    `<div style="grid-column:1/-1"><div class="cnote"><b>${esc(l2)}</b></div><img class="cvimg" src="${j.preview2}" style="width:100%;border:1px solid var(--line);background:#fff" alt="лист 2"></div>`+
+    warn+
+    `<div class="cnote" style="grid-column:1/-1">Крышка ${board.front_w??'–'}×${board.h??'–'} мм · рез ${cut.w??'–'}×${cut.h??'–'} мм · клапан ${c.overlap_mm??'–'} мм (${c.flap_style==='strip'?'светлая полоса':'нахлёст картинки'}). Сплошная — рез, длинный пунктир — сгиб корешка, короткий — загиб, точки — край картона, крест — совместить листы.</div>`;
+}
 function cvGrid(j){if(PMODE!=='cover')return;const g=$('grid');if(!g)return;
+  if(j&&j.mode==='case'){cvGridCase(j);return}
   g.innerHTML=`<div class="exbar"><span><b>Обложка</b> · A4 альбомный · корешок ${CV?CV.spine_mm:'–'} мм</span><span class="sp"></span><span class="cnote">печать — справа, «Печать обложки» (по умолч. пробный прогон)</span>${j&&j.png?`<a class="btn" href="${j.png}" target="_blank">PNG 300 dpi</a>`:''}</div>`+
     (j&&j.preview?`<div style="grid-column:1/-1"><img class="cvimg" src="${j.preview}" style="width:100%;border:1px solid var(--line);background:#fff" alt="обложка"><div class="cnote" style="margin-top:6px"><b>слева направо: ${(j.info.order||[]).map(k=>({front:'лицо',spine:'корешок',back:'оборот'}[k]||k)).join(' | ')}</b> (${j.info.rtl?'RTL':'LTR'}) · панели ${j.info.panel_mm[0]}×${j.info.panel_mm[1]} мм${(j.info.panel_front_mm||j.info.panel_back_mm)?` (лицо ${j.info.panel_front_mm||j.info.panel_mm[0]}, оборот ${j.info.panel_back_mm||j.info.panel_mm[0]})`:''}${(function(){const bm=j.info.band_mm||{},st=j.info.band_style||'hatch',nm={hatch:'диагональ',pinstripe:'рубчик',dots:'точки',chevron:'шеврон',solid:'заливка'}[st]||st,f=+bm.front||0,b=+bm.back||0,fm=(j.info.place||{}).front||{},md=fm.mode||'';let t=' · бортик '+nm;if(f||b)t+=` (лицо ${f} мм, оборот ${b} мм)`;if(md==='crop-spine')t+=' · обрезка у корешка';return t;})()} · поля: слева ${j.info.outer_mm.left}, справа ${j.info.outer_mm.right}, сверху ${j.info.outer_mm.top}, снизу ${j.info.outer_mm.bottom} мм</div></div>`:'<div class="empty"><b>Нажмите «Собрать обложку»</b></div>')+
     (j&&j.inner&&j.inner.preview?`<div style="grid-column:1/-1"><div class="cnote" style="margin:8px 0 4px"><b>Внутренняя сторона</b> (оборот листа, зеркально по горизонтали)</div><img class="cvimg" src="${j.inner.preview}" style="width:100%;border:1px solid var(--line);background:#fff" alt="внутренняя"></div>`:(j&&j.preview?'<div class="cnote" style="grid-column:1/-1">Внутренняя сторона белая — печать с одной стороны.</div>':''))}
@@ -3322,11 +3369,18 @@ $('cvTitle').onchange=()=>cvSave({title:$('cvTitle').value});$('cvNum').onchange
 $('cvMargin').onchange=()=>cvSave({margin_mm:+$('cvMargin').value});$('cvFold').onchange=()=>cvSave({fold_marks:$('cvFold').checked});
 $('cvExcl').onchange=()=>cvSave({exclude_front:$('cvExcl').checked});
 $('cvBuild').onclick=cvBuild;
+if($('cvMode'))$('cvMode').onclick=e=>{const b=e.target.closest('button');if(!b)return;setSeg('cvMode',b.dataset.v);cvApply({cover_mode:b.dataset.v})};
+[['cvCaseBoard','case_board_mm'],['cvCaseHinge','case_hinge_mm'],['cvCaseTurn','case_turn_mm'],['cvCaseFlapW','case_flap_mm'],['cvCaseBleed','case_bleed_mm'],['cvCaseMargin','case_margin_mm'],['cvCaseKant','case_kant_mm']].forEach(([id,k])=>{const e=$(id);if(e)e.onchange=()=>cvApply({[k]:cvCaseNum(id)})});
+if($('cvCaseSheet'))$('cvCaseSheet').onchange=()=>cvApply({case_sheet:$('cvCaseSheet').value});
+if($('cvCaseFlapStyle'))$('cvCaseFlapStyle').onchange=()=>cvApply({case_flap:$('cvCaseFlapStyle').value});
+if($('cvCaseSplit'))$('cvCaseSplit').onchange=()=>cvApply({case_split:$('cvCaseSplit').checked?'back_spine':'front_spine'});
 $('cvSpineText').onchange=()=>{const v=$('cvSpineText').value.replace(/\s+/g,' ').trim(),a=(CV&&CV.spine_text&&CV.spine_text.auto)||'';cvApply({spine_text:v===a?'':v})};
 $('cvSpineTextReset').onclick=()=>cvApply({spine_text:''});
 $('cvRead').onchange=async()=>{await cvSave({reading:$('cvRead').value});cvBuild()};
 async function cvPrint(side){if(!cur)return;const dry=$('cvDry').checked,drv=await printDriverOpts(),mono=drv.mono,quality=drv.quality;
-  if(!dry&&!confirm(`Отправить ${side==='inner'?'ВНУТРЕННЮЮ сторону (оборот)':'внешнюю сторону'} обложки на принтер?\n${mono?'ч/б':'цветная'}, качество ${quality}`))return;
+  const caseMode=CV&&CV.settings&&CV.settings.cover_mode==='case';
+  const what=caseMode?'ДВА листа обложки под картон':(side==='inner'?'ВНУТРЕННЮЮ сторону (оборот)':'внешнюю сторону');
+  if(!dry&&!confirm(`Отправить ${what} на принтер?\n${mono?'ч/б':'цветная'}, качество ${quality}`))return;
   try{const j=await api('/api/cover',{chapter:cur,imposition:impVal(),op:'print',side,dry_run:dry,confirm:!dry,mono,quality,printer:selPrinter()});
     $('cvPrInfo').innerHTML=`${j.dry_run?'<b>Пробный прогон</b> — на принтер ничего не ушло':'<b>Отправлено на принтер</b>'} · ${j.color==='mono'?'ч/б':'цветная'}, ${esc(j.quality)}<br>${esc(j.instruction||'')}`;
     toast(j.dry_run?'Пробный прогон обложки':'Обложка отправлена')}catch(e){toast(e.message,true)}}

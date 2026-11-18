@@ -3028,7 +3028,9 @@ def marks_summary(plan: dict, marks: dict) -> dict:
 
 
 # ---------- «Печать обложки»: свой режим, свои настройки (.cover_settings.json в папке главы) ----------
-COVER_KEYS = ("gsm", "spine_mm", "front", "spine", "back", "title", "number", "exclude_front", "fold_marks", "margin_mm", "reading", "inner", "spine_dark", "volume", "full_volume", "glue_mm", "side_extra_mm", "side_extra_h_mm", "panel_w_mm", "panel_front_w_mm", "panel_back_w_mm", "panel_fit", "band_style", "band_color", "band_divider", "spine_text")
+_CASE_COVER_KEYS = ("cover_mode", "case_sheet", "case_board_mm", "case_hinge_mm", "case_turn_mm",
+                    "case_flap_mm", "case_bleed_mm", "case_margin_mm", "case_kant_mm", "case_flap", "case_split")
+COVER_KEYS = ("gsm", "spine_mm", "front", "spine", "back", "title", "number", "exclude_front", "fold_marks", "margin_mm", "reading", "inner", "spine_dark", "volume", "full_volume", "glue_mm", "side_extra_mm", "side_extra_h_mm", "panel_w_mm", "panel_front_w_mm", "panel_back_w_mm", "panel_fit", "band_style", "band_color", "band_divider", "spine_text") + _CASE_COVER_KEYS
 
 
 def _cover_dir(name: str) -> Path:
@@ -3229,6 +3231,7 @@ def spine_suggest(stack: int, gsm, dfl: dict) -> dict:
 
 
 def cover_info(name: str, imposition: str | None = None) -> dict:
+    from .cover_case import DEFAULTS as case_defaults
     from .cover_sheet import cfg_defaults, spine_rec, thickness
     st = cover_settings(name)
     dfl = cfg_defaults()
@@ -3243,7 +3246,8 @@ def cover_info(name: str, imposition: str | None = None) -> dict:
             "spine_mm": rec, "source": sg["source"], "source_label": sg["source_label"], "measures": sg["measures"]},
             "measured": [r for r in spine_stats() if r.get("chapter") == name][-5:], "spine_mm": round(eff, 2), "manual": st.get("spine_mm") not in (None, ""),
             "uploads": files, "page": cover_page_size(name, imposition), "reading": cover_reading(name, st.get("reading") or "auto"),
-            "built_cover": (CFG["out"] / name / "cover.png").is_file(), "excluded": excluded_indexes(find_item(name)), "total_pages": len(item_all_pages(find_item(name)))}
+            "built_cover": (CFG["out"] / name / "cover.png").is_file(), "excluded": excluded_indexes(find_item(name)), "total_pages": len(item_all_pages(find_item(name))),
+            "case_defaults": case_defaults}
 
 
 def cover_set(name: str, b: dict) -> None:
@@ -3320,6 +3324,12 @@ def cover_set(name: str, b: dict) -> None:
                 raise ValueError("внутренняя сторона: только своя загруженная картинка (file:) или белая")
             if v and v not in ("front", "auto", "plain"):
                 _cover_src(name, v)
+        elif k in _CASE_COVER_KEYS:
+            from .cover_case import clean_setting
+            v = clean_setting(k, v)
+            if v is None:
+                st.pop(k, None)
+                continue
         else:
             v = str(v or "")[:120]
         st[k] = v
@@ -3518,6 +3528,126 @@ def bot_assemble(tid: str) -> dict:
     return {"ok": True, "assembled": t["assembled"], "task": bottasks.view(t)}
 
 
+def _case_block_mm(pg, front, st, dfl):
+    """Формат книги для политурки: ширина лица и оборота и высота из сборки, иначе из настроек сторон."""
+    if pg and pg.get("front_mm") and pg.get("back_mm") and pg.get("side_mm") and pg["side_mm"][1]:
+        return float(pg["front_mm"]), float(pg["back_mm"]), float(pg["side_mm"][1])
+    fw = st.get("panel_front_w_mm")
+    if fw in (None, ""):
+        fw = dfl.get("panel_front_w_mm", 140)
+    bw = st.get("panel_back_w_mm")
+    if bw in (None, ""):
+        bw = dfl.get("panel_back_w_mm", fw)
+    fw, bw = float(fw or 140), float(bw or fw or 140)
+    if fw <= 0:
+        fw = float((pg or {}).get("w_mm") or 140)
+    if bw <= 0:
+        bw = float((pg or {}).get("w_mm") or fw)
+    if pg and pg.get("h_px"):
+        h = pg["h_px"] * 25.4 / 300
+    elif front:
+        from PIL import Image
+        with Image.open(front) as im:
+            h = fw * im.height / max(1, im.width)
+    else:
+        h = fw * 1.45
+    return fw, bw, float(h)
+
+
+def _cover_build_case(name, ci, st, front, back, rtl, pg, style, inset) -> dict:
+    """Два листа под картон + PDF. Обычный cover_sheet.render_cover не вызывается."""
+    from PIL import Image
+    from .cover_case import geometry, opts_from_settings, prepare_panels, render, write_pdf
+    from .layout import DPI
+    opts = opts_from_settings(st)
+    fw, bw, bh = _case_block_mm(pg, front, st, ci["defaults"])
+    g = geometry(fw, bw, bh, ci["spine_mm"], rtl=rtl, **opts)
+    dpi = int(DPI)
+    front_im = Image.open(front) if front else None
+    back_im = Image.open(back) if back else None
+    try:
+        f_im, b_im, s_im, smeta = prepare_panels(
+            front_im, back_im, g, dpi,
+            spine_text=spine_label(st), spine_dark=bool(st.get("spine_dark", True)),
+            spine_inset=inset,
+            spine_font_min_mm=float(ci["defaults"].get("spine_font_min_mm", 1.1)),
+            spine_inset_min_mm=float(ci["defaults"].get("spine_inset_min_mm", 6.0)),
+            seed=(st.get("title") or "") + (st.get("number") or ""),
+            band_style=st.get("band_style") or ci["defaults"].get("band_style") or "hatch",
+            band_color=st.get("band_color") or ci["defaults"].get("band_color") or "spine",
+            band_divider=bool(st["band_divider"] if "band_divider" in st else ci["defaults"].get("band_divider", False)),
+            rtl=rtl, bg_art=front_im if style == "front" else None)
+        out = render(f_im, b_im, s_im, g, dpi=dpi, marks=True)
+    finally:
+        for im in (front_im, back_im):
+            if im is not None:
+                im.close()
+    od = _cover_dir(name)
+    od.mkdir(parents=True, exist_ok=True)
+    v = str(int(time.time()))
+    rel = od.relative_to(CFG["out"]).as_posix()
+    urls, prevs = [], []
+    for i, im in enumerate(out["sheets"], 1):
+        im.save(od / f"cover_case_{i}.png", dpi=(dpi, dpi))
+        im.resize((max(1, im.width // 4), max(1, im.height // 4))).save(od / f"cover_case_{i}_preview.jpg", quality=85)
+        urls.append("/files/" + quote(rel) + f"/cover_case_{i}.png?v=" + v)
+        prevs.append("/files/" + quote(rel) + f"/cover_case_{i}_preview.jpg?v=" + v)
+    write_pdf(od / "cover_case.pdf", out["sheets"], g)
+    sheets_info = [{"n": s["n"], "role": s["role"], "label": s["label"],
+                    "piece_mm": [round(s["piece_w"], 1), round(s["piece_h"], 1)]} for s in g["sheets"]]
+    info = {"mode": "case", "rtl": bool(rtl), "spine_mm": g["spine_mm"], "cut_mm": g["cut"], "board": g["board"],
+            "warnings": g["warnings"], "sheet": g["sheet_format"], "flap_style": g["flap_style"], "split": g["split"],
+            "overlap_mm": round(g["overlap"]["x1"] - g["overlap"]["x0"], 2), "spine": smeta, "sheets": sheets_info,
+            "block_mm": {"front": round(fw, 2), "back": round(bw, 2), "h": round(bh, 2)}, "dpi": dpi,
+            "kant_mm": g["kant_mm"], "hinge_mm": g["hinge_mm"], "turn_mm": g["turn_mm"]}
+    return {**ci, "mode": "case", "info": info, "case": info,
+            "preview": prevs[0], "preview2": prevs[1], "png": urls[0], "png2": urls[1],
+            "pdf": "/files/" + quote(rel) + "/cover_case.pdf?v=" + v, "inner": None}
+
+
+def _cover_print_case(name: str, b: dict) -> dict:
+    """Два листа внешней развёртки. A4 уходит в тот же print_sheets, что и обложка целиком."""
+    from .printing import opts_from as print_opts_from, print_sheets
+    side = b.get("side") or "outer"
+    if side == "inner":
+        raise ValueError("в режиме «на двух листах» печатается внешняя развёртка; внутренняя сторона — в режиме «целиком»")
+    real = not bool(b.get("dry_run", True))
+    if real and b.get("confirm") is not True:
+        raise ValueError("нужно подтверждение печати (confirm)")
+    dry = not real or CFG["force_dry"]
+    built = cover_build(name, b.get("imposition"))
+    case = built.get("case") or {}
+    fmt = case.get("sheet") or {}
+    sheet_name = fmt.get("name") or "A4"
+    warns = " ".join(w.get("text") or "" for w in case.get("warnings") or [])
+    instruction = ("Два листа: лист 1 — лицо и корешок, лист 2 — оборот. "
+                   "Вырежьте по сплошной, совместите кресты и склейте клапан под соседний лист. " + warns).strip()
+    popts = print_opts_from({"quality": b.get("quality"), "mono": b.get("mono")})
+    base = {"side": "outer", "dry_run": dry, "sheets": 2, "mode": "case", "has_inner": False,
+            "quality": popts["quality"], "color": "mono" if popts["mono"] else "color",
+            "preview": built.get("preview"), "preview2": built.get("preview2"), "pdf": built.get("pdf"),
+            "warnings": case.get("warnings") or [], "rotate180": False}
+    if sheet_name != "A4":
+        if not dry:
+            raise ValueError(
+                f"Печать из панели идёт на A4, как обложка целиком. Сейчас выбран {sheet_name}: откройте PDF и печатайте его форматом листа.")
+        return {**base, "dry_run": True, "plan": {"sheets": 2, "paper": sheet_name, "dry_run": True},
+                "instruction": instruction + f" Формат {sheet_name} на принтер A4 не отправлялся — печатайте PDF."}
+    od = _cover_dir(name)
+    pngs = [od / "cover_case_1.png", od / "cover_case_2.png"]
+    _prn = pick_printer(b)
+    with LOCK:
+        plan = print_sheets(pngs, printer=_prn, dry_run=dry, title=f"{name} обложка (картон, 2 листа)",
+                            quality=popts["quality"], mono=popts["mono"])
+    if plan.get("sent"):
+        try:
+            session_cover(name, True, "print case")
+        except Exception as e:
+            print("[session] cover:", e, flush=True)
+    print("[print] cover case", "DRY-RUN" if dry else "SENT", plan.get("command"), flush=True)
+    return {**base, "plan": plan, "instruction": instruction}
+
+
 def cover_build(name: str, imposition: str | None = None) -> dict:
     from .cover_sheet import render_cover, render_inner
     ci = cover_info(name, imposition)
@@ -3530,6 +3660,8 @@ def cover_build(name: str, imposition: str | None = None) -> dict:
     back = _cover_src(name, st.get("back"))
     rtl = ci["reading"]["direction"] == "rtl"
     pg = _cover_panel_geom(cover_page_size(name, imposition), st, ci["defaults"])
+    if (st.get("cover_mode") or "whole") == "case":
+        return _cover_build_case(name, ci, st, front, back, rtl, pg, style, inset)
     img, info = render_cover(front, spine, back, ci["spine_mm"], st.get("title") or "", st.get("number") or "",
                              float(st.get("margin_mm") or 5), bool(st.get("fold_marks", True)), rtl=rtl,
                              spine_text_min_mm=float(ci["defaults"].get("spine_text_min_mm", 2.0)),
@@ -3563,7 +3695,10 @@ def cover_build(name: str, imposition: str | None = None) -> dict:
 
 def cover_print(name: str, b: dict) -> dict:
     """Печать обложки: side=outer (внешняя) | inner (оборот, ручной дуплекс). По умолчанию пробный прогон;
-    реальная печать только с confirm=true и dry_run=false (и если сервер не в --print-dry-run)."""
+    реальная печать только с confirm=true и dry_run=false (и если сервер не в --print-dry-run).
+    Режим «на двух листах» печатает внешнюю развёртку двумя листами тем же print_sheets."""
+    if (cover_settings(name).get("cover_mode") or "whole") == "case":
+        return _cover_print_case(name, b)
     from . import duplex
     from .printing import print_sheets, opts_from as print_opts_from
     side = b.get("side") or "outer"
