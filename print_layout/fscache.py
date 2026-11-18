@@ -73,7 +73,8 @@ def read_text(path: Path) -> str | None:
         if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
             return hit[2]
     try:
-        text = p.read_text(encoding="utf-8")
+        # utf-8-sig: файл с BOM (блокнот Windows) — целый JSON, не «битый».
+        text = p.read_text(encoding="utf-8-sig")
     except OSError:
         return None
     try:

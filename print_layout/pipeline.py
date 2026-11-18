@@ -2646,6 +2646,11 @@ def _atomic_write_pipeline(mutator):
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, p)
+    try:
+        from .fscache import invalidate
+        invalidate(p)
+    except Exception:  # noqa: BLE001
+        pass
     return data
 
 

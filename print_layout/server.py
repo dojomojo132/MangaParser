@@ -459,8 +459,10 @@ def _chapters_payload() -> dict:
         infos[d.name] = chapter_info(d, lib=lib)
     for bid, rec in (lib.get("bundles") or {}).items():
         infos[bid] = chapter_info(rec, lib=lib)
+    from .duplex import settings as _print_settings
     return {"input": str(CFG["input"]), "out": str(CFG["out"]), "force_dry": CFG["force_dry"],
-            "printers": printers(), "tree": tree_payload(lib, infos), "folders": library.folders_view(lib),
+            "printers": printers(), "saved_printer": (_print_settings().get("printer") or None),
+            "tree": tree_payload(lib, infos), "folders": library.folders_view(lib),
             "requests": requests_payload(), "auth": auth_list()}
 
 
@@ -6348,8 +6350,17 @@ def printers():
 
 
 def pick_printer(body: dict | None = None) -> str:
+    """Id из запроса, иначе сохранённый в панели print.printer.
+
+    Без молчаливой подстановки MP220 или принтера Windows по умолчанию:
+    если выбора нет ни в запросе, ни в настройках — та же ошибка, что и раньше.
+    """
+    from .duplex import settings
     from .printing import require_printer
-    return require_printer((body or {}).get("printer"))
+    pid = (body or {}).get("printer")
+    if pid in (None, ""):
+        pid = (settings() or {}).get("printer")
+    return require_printer(pid if pid not in (None, "") else None)
 
 
 def printer_from_pending(rec: dict | None) -> str:

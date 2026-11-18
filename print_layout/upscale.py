@@ -131,9 +131,14 @@ def cfg() -> dict:
 def save_settings(values: dict) -> dict:
     """Записать настройки в config.json["upscale"] (остальные разделы файла не трогаем). Возвращает итоговые."""
     p = _cfg_path()
-    try:
-        data = json.loads(p.read_text(encoding="utf-8-sig"))
-    except Exception:  # noqa: BLE001
+    if p.is_file():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+        except ValueError:
+            raise ValueError("config.json повреждён — не перезаписываю")
+        if not isinstance(data, dict):
+            raise ValueError("config.json повреждён — не перезаписываю")
+    else:
         data = {}
     cur = dict(data.get("upscale") or {})
     for k, v in (values or {}).items():
@@ -181,6 +186,11 @@ def save_settings(values: dict) -> dict:
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, p)
     _CFG_CACHE.clear()
+    try:
+        from .fscache import invalidate
+        invalidate(p)
+    except Exception:  # noqa: BLE001
+        pass
     return cfg()
 
 
