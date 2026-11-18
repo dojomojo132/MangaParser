@@ -58,6 +58,12 @@ UPSCALE_DEFAULTS = {
     "chunk": 8,
 }
 
+# Множитель домашнего «Обработать». 4 — как в пресете Samsung, кеш прежний.
+# 2 — модель с суффиксом -x2. 1 — апскейл не запускается. В ключ кеша входит.
+UPSCALE_SCALE_CHOICES = (1, 2, 4)
+DEFAULT_UPSCALE_SCALE = 4
+_MODEL_SCALE_SUFFIX = re.compile(r"-x[234]$", re.I)
+
 DESCREEN_DEFAULTS = {
     "scale_ref_h": 1280,
     "edge_at_native": True,
@@ -86,6 +92,12 @@ PDF_DEFAULTS = {"color": "gray", "bpc": 1, "filter": "flate", "dpi": 600, "quali
 
 # Порядок page-шагов (до раскладки). finish — старая доводка, по умолчанию выкл.
 PAGE_STEPS = ("descreen", "upscale", "curve_b", "finish")
+STAGE_SHORT = {
+    "descreen": "Сглаживание",
+    "upscale": "Апскейл",
+    "curve_b": "Кривая",
+    "finish": "Доводка",
+}
 
 
 def _step(id: str, on: bool, params: dict) -> dict:
@@ -283,6 +295,62 @@ def apply_finish(im: Image.Image, tone: str = "soft", sharp: str = "soft") -> Im
     return g
 
 
+def norm_upscale_scale(value, default: int = DEFAULT_UPSCALE_SCALE) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return n if n in UPSCALE_SCALE_CHOICES else default
+
+
+def upscale_scale_of(cfg: dict | None) -> int:
+    """Множитель из pipeline.upscale_scale. Нет ключа — ×4, как раньше у пресета."""
+    pipe = ((cfg or {}).get("pipeline") or {})
+    if "upscale_scale" not in pipe or pipe.get("upscale_scale") in (None, ""):
+        return DEFAULT_UPSCALE_SCALE
+    return norm_upscale_scale(pipe.get("upscale_scale"))
+
+
+def model_for_scale(model: str, scale: int) -> str:
+    """realesr-animevideov3-x4 и ×2 → realesr-animevideov3-x2. Без суффикса -xN имя не трогаем."""
+    model = str(model or "")
+    if scale not in (2, 3, 4) or not model:
+        return model
+    if _MODEL_SCALE_SUFFIX.search(model):
+        return _MODEL_SCALE_SUFFIX.sub(f"-x{int(scale)}", model)
+    return model
+
+
+def apply_local_scale(cfg: dict, scale: int) -> dict:
+    """Подменить модель и -s локального шага. Облако не трогаем."""
+    if str(cfg.get("backend") or "local").strip().lower() in ("cloud", "modal"):
+        return cfg
+    out = dict(cfg)
+    scale = norm_upscale_scale(scale)
+    out["scale_choice"] = scale
+    if scale <= 1:
+        out["scale"] = 1
+        out["skip_engine"] = True
+        return out
+    out["skip_engine"] = False
+    out["scale"] = scale
+    out["model"] = model_for_scale(out.get("model") or "", scale)
+    return out
+
+
+def upscale_needed(enabled: bool, sheet_dpi: float, up_cfg: dict) -> bool:
+    """Апскейл нужен, только если шаг включён, множитель > 1 и dpi листа ниже порога."""
+    if not enabled:
+        return False
+    if up_cfg.get("skip_engine") or int(up_cfg.get("scale") or 1) <= 1:
+        return False
+    try:
+        min_dpi = int(up_cfg.get("min_dpi") or 400)
+    except (TypeError, ValueError):
+        min_dpi = 400
+    return float(sheet_dpi) < float(min_dpi)
+
+
 def resolve_upscale_cfg(params: dict, live_config: dict | None = None) -> dict:
     """Собрать настройки шага апскейла. backend пустой — взять из панели (config.upscale).
 
@@ -316,6 +384,9 @@ def resolve_upscale_cfg(params: dict, live_config: dict | None = None) -> dict:
         c["cloud_model"] = model
         c["model"] = model
         c["scale"] = scale
+    elif live_config is not None:
+        # Домашний множитель. Облачный шаг и вызов без live_config (явный cfg движка) не меняются.
+        c = apply_local_scale(c, upscale_scale_of(live_config))
     return c
 
 
@@ -540,6 +611,107 @@ def _run_engine_locked(cmd, dst: Path, cancelled, timeout: float, tile: int) -> 
             "returncode": proc.returncode, "backend": "local"}
 
 
+def _emit_batch_ready(out_dir: Path, names: list[str], ready: set, on_ready) -> None:
+    """Отдать уже дописанные PNG. Неполный файл PIL не читает — подождём следующий опрос."""
+    for i, name in enumerate(names):
+        if i in ready:
+            continue
+        path = out_dir / name
+        if not path.is_file():
+            continue
+        try:
+            with Image.open(path) as im:
+                im.load()
+                frame = im.copy()
+        except Exception:
+            continue
+        if frame.mode != "L":
+            frame = to_L(frame)
+        ready.add(i)
+        if on_ready:
+            on_ready(i, frame)
+
+
+def _run_batch_locked(cmd, out_dir: Path, names: list[str], on_ready, cancelled, timeout: float, tile: int) -> dict:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    errf = out_dir.parent / "engine.log"
+    t0 = time.perf_counter()
+    ready: set = set()
+    with open(errf, "wb") as ef:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=ef, creationflags=flags)
+        try:
+            while True:
+                if cancelled and cancelled():
+                    proc.terminate()
+                    raise RuntimeError("отменено")
+                _emit_batch_ready(out_dir, names, ready, on_ready)
+                if proc.poll() is not None:
+                    break
+                if time.perf_counter() - t0 > timeout:
+                    proc.terminate()
+                    raise RuntimeError("движок завис (>15 мин)")
+                time.sleep(0.2)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+    _emit_batch_ready(out_dir, names, ready, on_ready)
+    wall = time.perf_counter() - t0
+    stderr = ""
+    try:
+        stderr = errf.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    if proc.returncode != 0:
+        tail = " | ".join(stderr.strip().splitlines()[-4:])
+        raise RuntimeError(f"движок код {proc.returncode}: {tail}")
+    missing = [name for i, name in enumerate(names) if i not in ready]
+    if missing:
+        raise RuntimeError("движок не записал: " + ", ".join(missing[:5]))
+    return {"wall_s": wall, "tile": int(tile), "cmd": cmd, "stderr": stderr,
+            "returncode": proc.returncode, "backend": "local", "count": len(names)}
+
+
+def run_engine_batch(inputs: list[Path], cfg: dict, tile: int, on_ready=None, cancelled=None,
+                     log: Callable[[str], None] | None = None, timeout: float = 900) -> dict:
+    """Один процесс ncnn на пачку PNG. on_ready(i, image_L) — как только страница дописана, не дожидаясь остальных."""
+    inputs = [Path(p) for p in inputs]
+    if not inputs:
+        return {"wall_s": 0.0, "tile": int(tile or 0), "backend": "local", "count": 0}
+    if str(cfg.get("backend") or "local").strip().lower() in ("cloud", "modal"):
+        raise RuntimeError("пакетный движок только для локального ncnn")
+    exe, models, model, scale = cfg["exe"], cfg["models"], cfg["model"], int(cfg["scale"])
+    if not Path(exe).is_file():
+        raise FileNotFoundError(f"не найден движок: {exe}")
+    if not (Path(models) / f"{model}.param").is_file():
+        raise FileNotFoundError(f"не найдена модель: {models}/{model}.param")
+    work = Path(inputs[0]).parent / f"_ncnn_{time.time_ns()}"
+    inn, out_dir = work / "in", work / "out"
+    inn.mkdir(parents=True)
+    out_dir.mkdir(parents=True)
+    names = []
+    try:
+        for i, src in enumerate(inputs):
+            name = f"{i:05d}.png"
+            names.append(name)
+            dest = inn / name
+            try:
+                os.link(src, dest)
+            except OSError:
+                shutil.copyfile(src, dest)
+        cmd = [str(exe), "-i", str(inn), "-o", str(out_dir), "-n", str(model), "-s", str(scale),
+               "-m", str(models), "-f", "png"]
+        if tile and int(tile) > 0:
+            cmd += ["-t", str(int(tile))]
+        if log:
+            log("engine batch: " + " ".join(cmd))
+        from .upscale import ENGINE_LOCK
+        with ENGINE_LOCK:
+            return _run_batch_locked(cmd, out_dir, names, on_ready, cancelled, timeout, int(tile or 0))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _run_cloud_engine(src: Path, dst: Path, cfg: dict, log=None, cancelled=None) -> dict:
     """Одна страница на L4. Тайл из автоподбора ncnn не отправляем — у L4 свой."""
     from .cloud_upscale import canonical_model, upscale_file
@@ -639,6 +811,115 @@ def src_memo_flush(cache: "PipelineCache") -> None:
         _SRC_MEMO_DIRTY[0] = 0
 
 
+def prepare_halves(im: Image.Image, src_hash: str, preset: dict, split_spreads: bool,
+                   say: Callable[[str], None] | None = None, src_name: str = ""):
+    """Descreen на исходнике, затем разворот (w>h) режется до апскейла. Хеши как у постраничного пути."""
+    w, h = im.size
+    cur = im
+    in_hash = src_hash
+    ds_meta = None
+    if step_on(preset, "descreen"):
+        params = step_params(preset, "descreen")
+        t0 = time.perf_counter()
+        cur, ds_meta = descreen_pil_scaled(im, params=params)
+        in_hash = step_hash("descreen", params, in_hash)
+        if say:
+            s = ds_meta.get("s") if isinstance(ds_meta, dict) else None
+            try:
+                s_txt = f"{float(s):.4f}"
+            except (TypeError, ValueError):
+                s_txt = "?"
+            say(f"  descreen {src_name} {w}×{h} s={s_txt} {time.perf_counter()-t0:.2f}s")
+    if split_spreads and is_spread(*cur.size):
+        left, right = split_spread(cur)
+        halves = [
+            ("L", left, sha1_bytes(f"{in_hash}|L|{left.size}".encode())),
+            ("R", right, sha1_bytes(f"{in_hash}|R|{right.size}".encode())),
+        ]
+        if say:
+            say(f"  split {cur.size[0]}×{cur.size[1]} → {left.size} + {right.size}")
+    else:
+        halves = [("", cur, in_hash)]
+    return halves, ds_meta
+
+
+def plan_upscale(cur_im: Image.Image, cur_hash: str, preset: dict, live_config: dict | None) -> dict:
+    """Решение по половине: модель, масштаб, тайл и хеш блоба. Порог dpi сохраняется."""
+    up_cfg = resolve_upscale_cfg(step_params(preset, "upscale"), live_config)
+    layout_dpi = int(step_params(preset, "layout").get("dpi") or 600)
+    sheet_dpi = page_sheet_dpi(cur_im.size[0], cur_im.size[1], dpi=layout_dpi)
+    min_dpi = int(up_cfg.get("min_dpi") or 400)
+    need_up = upscale_needed(step_on(preset, "upscale"), sheet_dpi, up_cfg)
+    tile = auto_tile(cur_im.size[0], cur_im.size[1], up_cfg.get("tile") or 0)
+    up_key_params = {k: up_cfg[k] for k in ("model", "scale", "min_dpi")}
+    up_key_params["tile_auto"] = tile
+    if up_cfg.get("backend") == "cloud":
+        up_key_params["backend"] = "cloud"
+    up_hash = step_hash("upscale", up_key_params, cur_hash)
+    try:
+        chunk = int(up_cfg.get("chunk") or 8)
+    except (TypeError, ValueError):
+        chunk = 8
+    return {
+        "up_cfg": up_cfg, "sheet_dpi": sheet_dpi, "min_dpi": min_dpi, "need_up": need_up,
+        "tile": tile, "up_hash": up_hash, "chunk": max(1, chunk),
+    }
+
+
+def finish_after_upscale(
+    rec: dict,
+    cur_im: Image.Image,
+    cur_hash: str,
+    *,
+    need_up: bool,
+    up_hash: str,
+    preset: dict,
+    cache: "PipelineCache",
+    from_scratch: bool,
+    chapter: str,
+    preset_name: str,
+) -> dict:
+    """Кривая, доводка, запись итога и манифест. Общий хвост постраничного и пакетного пути."""
+    if need_up:
+        cur_hash = up_hash
+    if step_on(preset, "curve_b"):
+        bp = step_params(preset, "curve_b")
+        b_hash = step_hash("curve_b", bp, cur_hash)
+        t0 = time.perf_counter()
+        cur_im = apply_curve_b(cur_im, T=float(bp.get("T", 50)), k=float(bp.get("k", 0.6)), p=float(bp.get("p", 2)))
+        rec.setdefault("timings", {})["curve_b_s"] = time.perf_counter() - t0
+        rec.setdefault("cache", {})["curve_b"] = "computed"
+        cur_hash = b_hash
+    if step_on(preset, "finish"):
+        fp = step_params(preset, "finish")
+        f_hash = step_hash("finish", fp, cur_hash)
+        t0 = time.perf_counter()
+        cur_im = apply_finish(cur_im, tone=fp.get("tone") or "soft", sharp=fp.get("sharp") or "soft")
+        rec.setdefault("timings", {})["finish_s"] = time.perf_counter() - t0
+        cur_hash = f_hash
+    final_path = cache.blob_path("final", cur_hash)
+    if (not from_scratch) and final_path.is_file() and rec["cache"].get("upscale") == "hit" and not step_on(preset, "curve_b") and not step_on(preset, "finish"):
+        cur_im = Image.open(final_path)
+        cur_im.load()
+        rec["cache"]["final"] = "hit"
+    elif final_path.is_file() and not from_scratch:
+        rec["cache"]["final"] = "hit-exists"
+    else:
+        if cur_im.mode not in ("L", "RGB"):
+            cur_im = to_L(cur_im)
+        cache.write_blob("final", cur_hash, cur_im, overwrite=from_scratch)
+        rec["cache"]["final"] = "miss"
+    rec["final_path"] = str(cache.blob_path("final", cur_hash) if final_path.is_file() or True else final_path)
+    rec["final_hash"] = cur_hash
+    rec["final_size"] = list(cur_im.size)
+    rec["final_mode"] = cur_im.mode
+    page_id = rec["page_id"]
+    man_path = cache.page_manifest_path(chapter, page_id + "__" + preset_name)
+    man_path.write_text(json.dumps(rec, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+    rec["manifest"] = str(man_path)
+    return rec
+
+
 def process_source(
     src: Path,
     *,
@@ -707,31 +988,8 @@ def process_source(
     w, h = im.size
     records = []
 
-    # --- descreen (не храним, дёшево пересчитать) ---
-    cur = im
-    in_hash = src_hash
-    ds_meta = None
-    if step_on(preset, "descreen"):
-        params = step_params(preset, "descreen")
-        t0 = time.perf_counter()
-        cur, ds_meta = descreen_pil_scaled(im, params=params)
-        ds_hash = step_hash("descreen", params, in_hash)
-        in_hash = ds_hash
-        say(f"  descreen {src.name} {w}×{h} s={ds_meta.get('s'):.4f} {time.perf_counter()-t0:.2f}s")
-    else:
-        ds_hash = in_hash
-
-    halves: list[tuple[str, Image.Image, str]]
-    if split_spreads and is_spread(*cur.size):
-        left, right = split_spread(cur)
-        # хеш половины зависит от descreen и стороны, не от пикселей повторно
-        halves = [
-            ("L", left, sha1_bytes(f"{in_hash}|L|{left.size}".encode())),
-            ("R", right, sha1_bytes(f"{in_hash}|R|{right.size}".encode())),
-        ]
-        say(f"  split {cur.size[0]}×{cur.size[1]} → {left.size} + {right.size}")
-    else:
-        halves = [("", cur, in_hash)]
+    # --- descreen (не храним, дёшево пересчитать), разворот режется до апскейла ---
+    halves, ds_meta = prepare_halves(im, src_hash, preset, split_spreads, say=say, src_name=src.name)
 
     for side, him, h_in in halves:
         page_id = src.stem + (f"_{side}" if side else "")
@@ -753,22 +1011,17 @@ def process_source(
         cur_hash = h_in
 
         # --- upscale ---
-        up_params = step_params(preset, "upscale")
-        up_cfg = resolve_upscale_cfg(up_params, live_config)
-        layout_dpi = int(step_params(preset, "layout").get("dpi") or 600)
-        sheet_dpi = page_sheet_dpi(cur_im.size[0], cur_im.size[1], dpi=layout_dpi)
-        min_dpi = int(up_cfg.get("min_dpi") or 400)
-        need_up = step_on(preset, "upscale") and sheet_dpi < min_dpi
+        plan = plan_upscale(cur_im, cur_hash, preset, live_config)
+        up_cfg = plan["up_cfg"]
+        sheet_dpi = plan["sheet_dpi"]
+        min_dpi = plan["min_dpi"]
+        need_up = plan["need_up"]
+        tile = plan["tile"]
+        up_hash = plan["up_hash"]
         rec["sheet_dpi"] = sheet_dpi
         rec["min_dpi"] = min_dpi
         rec["need_upscale"] = need_up
-        tile = auto_tile(cur_im.size[0], cur_im.size[1], up_cfg.get("tile") or 0)
         rec["tile"] = tile
-        up_key_params = {k: up_cfg[k] for k in ("model", "scale", "min_dpi") }
-        up_key_params["tile_auto"] = tile
-        if up_cfg.get("backend") == "cloud":
-            up_key_params["backend"] = "cloud"
-        up_hash = step_hash("upscale", up_key_params, cur_hash)
 
         if not need_up:
             rec["cache"]["upscale"] = "skip"
@@ -811,61 +1064,10 @@ def process_source(
                     say(f"  upscale {page_id} {rec['upscale_size']} {where} tile={info.get('tile', tile)} {wall:.2f}s")
                 finally:
                     _unlink_quietly(in_png, out_png)
-        cur_hash = up_hash if need_up else cur_hash
-
-        # --- curve_b ---
-        if step_on(preset, "curve_b"):
-            bp = step_params(preset, "curve_b")
-            b_hash = step_hash("curve_b", bp, cur_hash)
-            # итог может ещё включать finish; промежуточный B не храним отдельно, если finish выкл — это и есть final
-            t0 = time.perf_counter()
-            cur_im = apply_curve_b(cur_im, T=float(bp.get("T", 50)), k=float(bp.get("k", 0.6)), p=float(bp.get("p", 2)))
-            rec["timings"]["curve_b_s"] = time.perf_counter() - t0
-            rec["cache"]["curve_b"] = "computed"
-            cur_hash = b_hash
-        else:
-            b_hash = cur_hash
-
-        # --- finish (старая доводка, выкл по умолчанию) ---
-        if step_on(preset, "finish"):
-            fp = step_params(preset, "finish")
-            f_hash = step_hash("finish", fp, cur_hash)
-            t0 = time.perf_counter()
-            cur_im = apply_finish(cur_im, tone=fp.get("tone") or "soft", sharp=fp.get("sharp") or "soft")
-            rec["timings"]["finish_s"] = time.perf_counter() - t0
-            cur_hash = f_hash
-        else:
-            f_hash = cur_hash
-
-        # --- сохранить итог ---
-        final_path = cache.blob_path("final", cur_hash)
-        if (not from_scratch) and final_path.is_file() and rec["cache"].get("upscale") == "hit" and not step_on(preset, "curve_b") and not step_on(preset, "finish"):
-            # already have final from before; open it
-            cur_im = Image.open(final_path)
-            cur_im.load()
-            rec["cache"]["final"] = "hit"
-        elif final_path.is_file() and not from_scratch:
-            # If final blob exists for this hash, we could have skipped curve_b too,
-            # but we already computed it (cheap vs 4×). Still mark hit if we didn't need to write.
-            rec["cache"]["final"] = "hit-exists"
-        else:
-            if cur_im.mode not in ("L", "RGB"):
-                cur_im = to_L(cur_im)
-            cache.write_blob("final", cur_hash, cur_im, overwrite=from_scratch)
-            rec["cache"]["final"] = "miss"
-        rec["final_path"] = str(cache.blob_path("final", cur_hash) if final_path.is_file() or True else final_path)
-        rec["final_hash"] = cur_hash
-        rec["final_size"] = list(cur_im.size)
-        rec["final_mode"] = cur_im.mode
-
-        # Если final был в кеше и upscale тоже, а from_scratch=False — можно было бы
-        # пропустить curve_b. Для «смена только B не гоняет 4×» достаточно upscale hit.
-        # Оптимизация: если final blob есть и upscale hit, взять final и не считать B.
-        # Сделаем это выше? Уже посчитали B (3с). Добавим быстрый путь в начале after upscale:
-
-        man_path = cache.page_manifest_path(chapter, page_id + "__" + preset_name)
-        man_path.write_text(json.dumps(rec, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
-        rec["manifest"] = str(man_path)
+        rec = finish_after_upscale(
+            rec, cur_im, cur_hash, need_up=need_up, up_hash=up_hash, preset=preset,
+            cache=cache, from_scratch=from_scratch, chapter=chapter, preset_name=preset_name,
+        )
         records.append(rec)
 
     try:  # t468: индекс для статуса «обработано N/N» и быстрой сборки
@@ -1172,6 +1374,19 @@ def backend_name(cfg: dict | None = None) -> str:
     return "cloud" if value in ("cloud", "modal", "remote", "облако") else "local"
 
 
+def save_upscale_scale(value) -> dict:
+    """Пишет только pipeline.upscale_scale. Остальные разделы config не трогает."""
+    n = norm_upscale_scale(value, default=-1)
+    if n not in UPSCALE_SCALE_CHOICES:
+        raise ValueError("множитель апскейла: 1 (выкл), 2 или 4")
+
+    def _mut(pipe: dict) -> None:
+        pipe["upscale_scale"] = n
+
+    _atomic_write_pipeline(_mut)
+    return {"ok": True, "upscale_scale": n}
+
+
 def save_backend(name: str | None) -> dict:
     """Пишет только pipeline.backend. upscale.* и остальные разделы config не трогает."""
     value = "cloud" if str(name or "").strip().lower() in ("cloud", "modal", "remote", "облако") else "local"
@@ -1237,8 +1452,25 @@ def api_state() -> dict:
         "page_overrides": ov,
         "cache_root": str(cache_root()),
         "backend": backend_name(cfg),
+        "upscale_scale": upscale_scale_of(cfg),
+        "upscale_scales": [
+            {"id": 2, "label": "×2 — быстрее, файл меньше"},
+            {"id": 4, "label": "×4 — детальнее, файл больше"},
+            {"id": 1, "label": "×1 — без апскейла"},
+        ],
+        "upscale_model": "",
         "cloud": {"configured": False, "base": ""},
     }
+    try:
+        probe = get_preset(cfg, active) if active and active in presets else None
+        if probe is None:
+            probe = builtin_presets()["samsung-laser"]
+        up = resolve_upscale_cfg(step_params(probe, "upscale"), cfg)
+        state["upscale_model"] = "" if up.get("skip_engine") else str(up.get("model") or "")
+        if up.get("backend") != "cloud":
+            state["upscale_scale"] = int(up.get("scale") or state["upscale_scale"])
+    except Exception:
+        pass
     try:
         from .cloud_pipeline import base_url, token_configured
         state["cloud"] = {"configured": bool(token_configured()), "base": base_url()}
@@ -1390,10 +1622,26 @@ def wait_foreign_claim(cache: PipelineCache, chapter: str, filename: str, log=No
         time.sleep(2)
 
 
+def enabled_stages(preset: dict, live_config: dict | None = None) -> list[dict]:
+    """Включённые page-шаги для полос прогресса. ×1 убирает апскейл. Облачный шаг остаётся."""
+    rows = []
+    for sid in PAGE_STEPS:
+        if not step_on(preset, sid):
+            continue
+        if sid == "upscale":
+            up = resolve_upscale_cfg(step_params(preset, "upscale"), live_config)
+            if up.get("backend") != "cloud" and (up.get("skip_engine") or int(up.get("scale") or 1) <= 1):
+                continue
+        rows.append({"id": sid, "name": STAGE_SHORT.get(sid, sid)})
+    for i, row in enumerate(rows, 1):
+        row["label"] = f"{i}. {row['name']}"
+    return rows
+
+
 def process_files(files: list[Path], *, chapter: str, preset: str | None = None,
                   from_scratch: bool = False, cache_only: bool = False, log=None, live_config: dict | None = None,
                   progress=None, engine_hook=None, cancelled=None, skip_legacy: bool = False,
-                  stage: str = "pipeline") -> list[dict]:
+                  stage: str = "pipeline", control=None, batch_runner=None) -> list[dict]:
     """Обработать список исходников. Пресет страницы важнее переданного/глобального.
 
     progress(stage, done, total) — после каждой исходной страницы (t459: счётчик в стадии pipeline).
@@ -1459,6 +1707,18 @@ def process_files(files: list[Path], *, chapter: str, preset: str | None = None,
                 release_claim(cache, chapter, src.name)
 
     parallel = engine_hook is None and _cloud_pool(cfg, preset) and len(files) > 1
+    # Дома: один ncnn на пачку и доводка предыдущей страницы, пока видеокарта считает следующую.
+    # Облако, cache_only и подмена движка (тесты одной страницы) остаются на прежнем пути.
+    if engine_hook is None and not cache_only and not parallel and not _cloud_pool(cfg, preset):
+        from .pipe_fast import process_local
+        try:
+            return process_local(
+                files, chapter=chapter, preset=preset, from_scratch=from_scratch, log=log,
+                live_config=cfg, progress=progress, cancelled=cancelled, skip_legacy=skip_legacy,
+                stage=stage, cache=cache, cfg=cfg, control=control, batch_runner=batch_runner,
+            )
+        finally:
+            src_memo_flush(cache)
     try:
         if not parallel:
             for i, src in enumerate(files):
