@@ -631,6 +631,14 @@ html.lvblur{--cblur:14px}
 /* t468: статус и кнопка «Обработать/Переобработать» */
 .procst{font-size:11px;color:#8a93a0;white-space:nowrap;margin:0 6px}.procst.done{color:#5cb85c}.procst.part{color:#e0a800}.procst.run{color:#4da3ff}.procst.none{color:#8a93a0}
 .pipe-steps .row{margin:4px 0 4px 12px}
+.pipe-bars{margin:4px 0 8px}
+.pipe-bars .pl,.jb .pl{display:flex;justify-content:space-between;gap:8px;font-size:12px}
+.pipe-bars .pl span:last-child,.jb .pl span:last-child{color:var(--muted,#8a93a0);white-space:nowrap}
+.pipe-bars .pb{height:6px;background:rgba(255,255,255,.08);border-radius:4px;margin:2px 0 7px}
+.pipe-bars .pb i{display:block;height:100%;background:var(--accent,#f0a43a);border-radius:4px}
+#jobsPanel{width:380px}
+#jobsPanel .ctrl{display:flex;gap:8px;justify-content:flex-end;margin-top:2px}
+#jobsPanel .ctrl .link{background:none;border:0;color:var(--accent,#f0a43a);cursor:pointer;font-size:12px}
 .ic.txt.pproc,.btn.pproc{font-size:11px;white-space:nowrap}.tcap .pproc{margin-left:4px;padding:0 6px}.tcap small.procst{display:block;margin:2px 0 0;overflow:visible!important;text-overflow:clip!important;max-width:none!important;white-space:nowrap}
 .crow .procst,.crow .pproc{flex:none}
 
@@ -860,15 +868,24 @@ html.lvblur{--cblur:14px}
         <label><input type="checkbox" id="upDescreen"> Сглаживать скринтоны</label>
         <span class="procst" id="upStDescreen"></span>
       </div>
-      <div class="row" title="Весь конвейер страницы (сглаживание, 4×, кривая): дома на этом ПК или в облаке manga-pipeline-api. Это не «Где считать» у апскейла — тот ключ отдельно и включает только шаг 4× через manga-upscale-api. По умолчанию дома."><label>Где обрабатывать</label>
+      <div class="row" title="Весь конвейер страницы (сглаживание, апскейл, кривая): дома на этом ПК или в облаке manga-pipeline-api. Это не «Где считать» у апскейла — тот ключ отдельно и включает только шаг апскейла через manga-upscale-api. По умолчанию дома."><label>Где обрабатывать</label>
         <select id="pipeBackend"><option value="local">дома</option><option value="cloud">в облаке</option></select>
       </div>
+      <div class="row" title="Множитель, который кнопка «Обработать» реально ставит дома. Пресет задаёт шаги и модель animevideov3; здесь выбирается ×2 или ×4 (подставляется файл модели -x2 или -x4). ×1 выключает апскейл. Порог «не увеличивать, если на листе уже ≥ 400 dpi» сохраняется. Множитель входит в ключ кеша, поэтому ×2 и ×4 не подменяют друг друга. Облачный конвейер эту настройку не берёт."><label>Множитель апскейла</label>
+        <select id="pipeScale">
+          <option value="2">×2 — быстрее, файл меньше</option>
+          <option value="4">×4 — детальнее, файл больше</option>
+          <option value="1">×1 — без апскейла</option>
+        </select>
+      </div>
+      <div class="ohint" id="pipeScaleNote"></div>
       <div class="row" title="t449: новый конвейер (descreen на исходнике → 4× → кривая B → 600 dpi → Jarvis). По умолчанию «как сейчас» — старый путь не меняется, пока пресет не выбран явно."><label>Конвейер печати</label>
         <select id="pipePreset"><option value="">как сейчас (старый путь)</option></select>
         <button type="button" class="btn" id="pipeScratch" title="пересчитать выбранные страницы с нуля">С нуля</button>
       </div>
       <div id="pipeSteps" class="pipe-steps"></div>
-      <div class="row" id="procRow" title="Запуск обработки. Галочки и смена пресета очередь не ставят."><label>Запуск</label><span class="procst" id="procSt"></span><button type="button" class="btn pproc" id="procBtn">Обработать</button></div>
+      <div id="pipeBars" class="pipe-bars"></div>
+      <div class="row" id="procRow" title="Запуск обработки. Галочки и смена пресета очередь не ставят."><label>Запуск</label><span class="procst" id="procSt"></span><button type="button" class="btn pproc" id="procBtn">Обработать</button><button type="button" class="btn" id="procPause" hidden>Пауза</button><button type="button" class="btn" id="procResume" hidden>Продолжить</button><button type="button" class="btn" id="procStop" hidden>Стоп</button></div>
       <div class="ohint" id="pipeHint">По умолчанию всё как раньше. «Samsung лазер» и «серый 600» — только если выбрать их здесь или на плитке страницы.</div>
       <div class="row pipe-ed-bar" title="t458: редактор шагов выбранного пресета и ручная очистка кеша. Автолимиты не включены.">
         <button type="button" class="btn" id="pipeEdBtn" title="Список шагов: вкл/выкл, порядок, параметры. Встроенные пресеты только копируются.">Настроить шаги</button>
@@ -1418,17 +1435,24 @@ async function pollQ(){try{const c=await api('/api/queue/counts');const b=$('qcn
   $('qlink').title=`Очередь: идёт ${c.running}, ждёт ${c.waiting}, запланировано ${c.scheduled}${c.confirm?', ждут подтверждения печати '+c.confirm:''}${c.next_at?' · ближайший старт '+fmtD(c.next_at):''}`}catch(e){}}
 setInterval(()=>{if(!document.hidden)pollQ()},5000);pollQ();
 /* ---------- панель хода заданий: каждое задание/поток со своим прогрессом ---------- */
-(function(){const st=document.createElement('style');st.textContent=`#jobsPanel{position:fixed;left:12px;bottom:12px;z-index:60;width:340px;max-height:46vh;overflow:auto;background:var(--panel,#1b1d24);border:1px solid rgba(255,255,255,.12);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.4);font-size:12px;display:none}
+(function(){const st=document.createElement('style');st.textContent=`#jobsPanel{position:fixed;left:12px;bottom:12px;z-index:60;width:380px;max-height:46vh;overflow:auto;background:var(--panel,#1b1d24);border:1px solid rgba(255,255,255,.12);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.4);font-size:12px;display:none}
 #jobsPanel.on{display:block}#jobsPanel h5{margin:0;padding:8px 10px;cursor:pointer;display:flex;justify-content:space-between;font-size:12px}#jobsPanel .jb{padding:6px 10px;border-top:1px solid rgba(255,255,255,.07)}
 #jobsPanel .jt{display:flex;justify-content:space-between;gap:6px}#jobsPanel .jt b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#jobsPanel .pb{height:5px;background:rgba(255,255,255,.1);border-radius:3px;margin-top:4px}#jobsPanel .pb i{display:block;height:100%;background:var(--accent,#f0a43a);border-radius:3px}
 #jobsPanel .jm{opacity:.7;margin-top:2px}#jobsPanel.min .jb{display:none}`;document.head.appendChild(st);
   const d=document.createElement('div');d.id='jobsPanel';document.body.appendChild(d);
   if(localStorage.getItem('mp_jobs_min')==='1')d.classList.add('min');
   const KIND={download:'загрузка',print:'печать',run:'загрузка',update:'обновление',build:'сборка',merge:'склейка',layout:'раскладка',cover:'обложка',upscale:'апскейл',process:'обработка'};
+  const etaTxt=s=>{if(s==null||s<1)return '';if(s<60)return '≈ '+Math.round(s)+' с';return '≈ '+Math.max(1,Math.round(s/60))+' мин'};
+  const barState=(s,paused)=>paused&&s==='run'?'пауза':({wait:'ждёт',run:'идёт',done:'готово'}[s]||s);
+  const stageBars=(list,paused)=>(list||[]).map(s=>{const pc=s.total?Math.round(100*Math.min(s.done||0,s.total)/s.total):0;const eta=s.state==='run'&&!paused?etaTxt(s.eta_s):'';
+    return `<div class="pl"><span>${esc(s.label||'')}</span><span>стр. ${s.done||0} из ${s.total||0} · ${barState(s.state,paused)}${eta?' · '+eta:''}</span></div><div class="pb"><i style="width:${pc}%"></i></div>`}).join('');
   const RES={gpu:'видеокарта',cpu:'процессор',light:'фон'};
   const resTxt=t=>((t.resources||[]).map(x=>RES[x]||x).join(' + '));
   const pct=p=>p&&p.total?Math.round(100*p.done/p.total):0;
-  const row=(t,isQ)=>{const p=isQ?(t.progress||{}):t,pc=pct(p),thr=(t.threads||[]);
+  const row=(t,isQ)=>{if(!isQ&&t.kind==='process'&&(t.stages||[]).length){
+    const ctrl=t.paused?`<button class="link" data-presume="${esc(t.id)}">Продолжить</button><button class="link" data-pstop="${esc(t.id)}">Стоп</button>`:`<button class="link" data-ppause="${esc(t.id)}">Пауза</button><button class="link" data-pstop="${esc(t.id)}">Стоп</button>`;
+    return `<div class="jb"><div class="jt"><b title="${esc(t.title||'')}">${esc(t.title||'Обработка')}</b></div>${stageBars(t.stages,t.paused)}<div class="ctrl">${ctrl}</div></div>`}
+  const p=isQ?(t.progress||{}):t,pc=pct(p),thr=(t.threads||[]);
     const where=isQ?esc(t.state_label||''):(t.stage==='queued'?'в очереди обработки':('идёт'+(resTxt(t)?' · '+resTxt(t):'')));
     return `<div class="jb"><div class="jt"><b title="${esc(t.title||'')}">${esc(t.title||KIND[t.kind]||t.kind)}</b><span>${where}${t.position?' · №'+t.position:''}</span></div>
       ${(isQ&&t.state!=='running')?'':`<div class="pb"><i style="width:${pc}%"></i></div>`}
@@ -1439,7 +1463,10 @@ setInterval(()=>{if(!document.hidden)pollQ()},5000);pollQ();
     d.innerHTML=`<h5><span>Задания: ${n}</span><span>${d.classList.contains('min')?'▴':'▾'}</span></h5>`+r.jobs.map(j=>row(j,false)).join('')+r.tasks.map(t=>row(t,true)).join('');
     d.querySelector('h5').onclick=()=>{d.classList.toggle('min');localStorage.setItem('mp_jobs_min',d.classList.contains('min')?'1':'0');poll()};
     d.querySelectorAll('[data-jcancel]').forEach(b=>b.onclick=async()=>{if(!confirm('Отменить это задание?'))return;try{await api('/api/queue/action',{id:b.dataset.jcancel,action:'cancel'});toast('Задание отменено');poll();pollQ()}catch(e){toast(e.message,true)}})}catch(e){}}
-  setInterval(poll,3000);poll()})();
+  setInterval(poll,1000);poll()})();
+document.addEventListener('click',async ev=>{const b=ev.target.closest&&ev.target.closest('[data-ppause],[data-presume],[data-pstop]');if(!b)return;ev.preventDefault();
+  const id=b.dataset.ppause||b.dataset.presume||b.dataset.pstop;const op=b.dataset.ppause?'proc_pause':b.dataset.presume?'proc_resume':'proc_stop';
+  try{await api('/api/pipeline',{op,job:id})}catch(e){toast(e.message,true)}},true);
 /* дерево и карточка сами подхватывают изменения библиотеки (без F5) */
 let libRev=null;
 async function pollLib(){if(document.hidden||busy||$('modal2').classList.contains('on')||$('modal').classList.contains('on'))return;
@@ -2327,12 +2354,16 @@ async function loadPipe(){try{PIPE=await api('/api/pipeline');const s=$('pipePre
   const keep=s.value;s.innerHTML='<option value="">как сейчас (старый путь)</option>'+(PIPE.presets||[]).filter(p=>p.id!=='off').map(p=>`<option value="${p.id}">${esc(p.label)}</option>`).join('');
   s.value=PIPE.active_preset||'';
   const b=$('pipeBackend');if(b)b.value=PIPE.backend==='cloud'?'cloud':'local';
+  const sc=$('pipeScale');if(sc)sc.value=String(PIPE.upscale_scale||4);
   const where=PIPE.backend==='cloud'?(PIPE.cloud&&PIPE.cloud.configured?'Обработка в облаке, токен задан.':'Обработка в облаке: нет токена — файл в профиле или MANGA_PIPELINE_TOKEN. '):'Обработка дома, на этом ПК. ';
+  const scaleNote=PIPE.backend==='cloud'?'Облако считает моделью пресета. Множитель ниже — только для дома.':(PIPE.upscale_scale==1?'Дома апскейл выключен (×1).':('Дома: '+(PIPE.upscale_model||'модель')+' ×'+(PIPE.upscale_scale||4)+'.'));
+  if($('pipeScaleNote'))$('pipeScaleNote').textContent=scaleNote;
   $('pipeHint').textContent=(PIPE.legacy!==false?'Сейчас старый путь (как до подмены). Выберите пресет, чтобы включить новый конвейер. Обработка страниц — кнопкой «Обработать». ':('Конвейер: '+((PIPE.presets.find(p=>p.id===PIPE.active_preset)||{}).label||PIPE.active_preset)+'. '))+where;
   renderPipeSteps();
 }catch(e){}}
 async function savePipePreset(){const v=$('pipePreset').value;await api('/api/pipeline',{op:'settings',active_preset:v||null});await loadPipe();toast(v?'Пресет конвейера: '+v:'Конвейер выключен, старый путь');}
 async function savePipeBackend(){const b=$('pipeBackend');if(!b)return;await api('/api/pipeline',{op:'settings',backend:b.value});await loadPipe();toast(b.value==='cloud'?'Где обрабатывать: в облаке':'Где обрабатывать: дома');}
+async function savePipeScale(){const s=$('pipeScale');if(!s)return;await api('/api/pipeline',{op:'settings',upscale_scale:+s.value});await loadPipe();const n={1:'×1, без апскейла',2:'×2',4:'×4'}[+$('pipeScale').value]||s.value;toast('Множитель апскейла: '+n);}
 async function pipeProcess(scratch,localRetry){if(!cur)return toast('Сначала откройте главу',true);
   const files=((C0&&C0.page_files)||[]).filter((_,i)=>!PSEL.size||PSEL.has(i+1));
   const body={op:'process',chapter:cur,pages:files,from_scratch:!!scratch,preset:$('pipePreset').value||undefined};
@@ -2645,9 +2676,15 @@ function procNamesOf(el){try{return (el.dataset.pstNames?JSON.parse(el.dataset.p
 let PROC_VIEW=null;
 function renderPipeSteps(){
   const box=$('pipeSteps'); if(!box)return;
+  const bars=$('pipeBars');
+  const a=PROC_VIEW||{t:0,d:0,job:null};
+  const stages=a.job&&a.job.stages;
+  if(bars){
+    if(stages&&stages.length){bars.innerHTML=stageBarsHtml(stages,!!a.job.paused);box.innerHTML='';return}
+    bars.innerHTML='';
+  }
   const steps=(PIPE&&PIPE.page_steps)||[];
   if(!PIPE||!PIPE.active_preset||!steps.length){box.innerHTML='';return}
-  const a=PROC_VIEW||{t:0,d:0,job:null};
   box.innerHTML=steps.map(s=>{
     let text,cls;
     if(!s.on){text='выключено';cls='';}
@@ -2659,7 +2696,14 @@ function renderPipeSteps(){
     return `<div class="row pipe-step"><span>${esc(s.label)}</span><span class="procst ${cls}">${text}</span></div>`;
   }).join('');
 }
+function stageBarsHtml(list,paused){const eta=s=>{if(s==null||s<1)return '';if(s<60)return '≈ '+Math.round(s)+' с';return '≈ '+Math.max(1,Math.round(s/60))+' мин'};
+  const st=s=>paused&&s==='run'?'пауза':({wait:'ждёт',run:'идёт',done:'готово'}[s]||s);
+  return (list||[]).map(s=>{const pc=s.total?Math.round(100*Math.min(s.done||0,s.total)/s.total):0;const left=s.state==='run'&&!paused?eta(s.eta_s):'';
+    return `<div class="pl"><span>${esc(s.label||'')}</span><span>стр. ${s.done||0} из ${s.total||0} · ${st(s.state)}${left?' · '+left:''}</span></div><div class="pb"><i style="width:${pc}%"></i></div>`}).join('')}
 function paintProc(el,text,cls){if(!el)return;el.classList.remove('done','part','run','none');el.textContent=text||'';if(cls)el.classList.add(cls)}
+function showProcCtrl(job){const pause=$('procPause'),resume=$('procResume'),stop=$('procStop'),btn=$('procBtn');
+  const on=!!(job&&job.id);if(pause)pause.hidden=!(on&&!job.paused);if(resume)resume.hidden=!(on&&job.paused);if(stop)stop.hidden=!on;
+  if(btn&&on)btn.hidden=true;}
 async function refreshProcStatus(){
   const ps=$('procSt'),pb=$('procBtn');
   if(ps&&pb){if(cur){ps.dataset.pst=cur;pb.dataset.proc=cur;pb.dataset.procLabel=($('title')&&$('title').textContent)||cur}else{delete ps.dataset.pst;delete pb.dataset.proc;pb.hidden=true;ps.textContent=''}}
@@ -2673,8 +2717,15 @@ async function refreshProcStatus(){
     const panel=el.id==='procSt';
     el.classList.remove('done','part','run','none');
     if(panel){PROC_VIEW=a;renderPipeSteps()}
-    if(a.job){running=true;const j=a.job;const cloud=j.backend==='cloud'||j.stage==='cloud'?' · облако':'';el.textContent=j.stage==='queued'?'в очереди':`${j.from_scratch?'переобработка':'идёт'} ${j.done||0}/${j.total||0}${cloud}`;el.classList.add('run');
+    if(a.job){running=true;const j=a.job;
+      if(j.stages&&j.stages.length&&j.stage!=='cloud'&&j.backend!=='cloud'){
+        if(panel){el.textContent=j.paused?'пауза':'';showProcCtrl(j)}
+        else el.textContent=(j.paused?'пауза ':'')+(j.done||0)+'/'+(j.total||0);
+        el.classList.add('run');if(btn)btn.hidden=true;return}
+      if(panel)showProcCtrl(null);
+      const cloud=j.backend==='cloud'||j.stage==='cloud'?' · облако':'';el.textContent=j.stage==='queued'?'в очереди':`${j.from_scratch?'переобработка':'идёт'} ${j.done||0}/${j.total||0}${cloud}`;el.classList.add('run');
       if(btn){btn.hidden=false;btn.disabled=true;btn.textContent='идёт…'}return}
+    if(panel)showProcCtrl(null);
     if(a.err){el.textContent='не вышло';el.title=a.err;el.classList.add('part');
       if(btn){btn.hidden=false;btn.disabled=false;btn.textContent='Обработать'}
       if(a.offer&&a.jid&&!PROC_SEEN[a.jid]){PROC_SEEN[a.jid]=1;const names=procNamesOf(el);const again=!!(btn&&btn.dataset.again==='1');
@@ -2690,9 +2741,9 @@ async function refreshProcStatus(){
     if(!panel)el.textContent=`обработано ${a.d}/${a.t}`;
     else el.textContent=(full?'обработано ':'частично ')+a.d+'/'+a.t;
     el.title=`страниц в кеше для текущего пресета: ${a.d} из ${a.t}`+(a.lg?` · ещё ${a.lg} стр. на старом пути (пресет страницы «как сейчас»)`:'');
-    if(btn){btn.hidden=false;btn.disabled=false;btn.textContent=full?'Переобработать':'Обработать';btn.dataset.again=full?'1':'';
+    if(btn){btn.hidden=false;btn.disabled=false;btn.textContent=full?'Переобработать':(a.d?'Продолжить':'Обработать');btn.dataset.again=full?'1':'';
       btn.title=full?'Пересчитать все страницы с нуля, игнорируя кеш. Выбранные пресеты страниц сохраняются.':'Прогнать шаги пресета для всех страниц и положить в кеш. Уже готовые берутся из кеша. Само не стартует.'}});
-  clearTimeout(PROC_POLL);if(running)PROC_POLL=setTimeout(refreshProcStatus,2000);
+  clearTimeout(PROC_POLL);if(running)PROC_POLL=setTimeout(refreshProcStatus,800);
 }
 document.addEventListener('click',async ev=>{const b=ev.target.closest&&ev.target.closest('.pproc');if(!b)return;ev.stopPropagation();ev.preventDefault();if(b.disabled)return;
   let names=[];try{names=(b.dataset.procNames?JSON.parse(b.dataset.procNames):[b.dataset.proc]).filter(Boolean)}catch(e){}
@@ -3379,6 +3430,12 @@ if($('upBackend'))$('upBackend').onchange=upBackendSync;
 $('upSave').onclick=async()=>{try{const r=await api('/api/upscale',{op:'settings',values:{exe:$('upExe').value,models:$('upModels').value,model:$('upModel').value,factor:+$('upFactor').value,min_dpi:+$('upMinDpi').value,tile:+$('upTile').value,autosplit:$('upAuto').checked,backend:($('upBackend')&&$('upBackend').value)||'local',cloud_model:($('upCloudModel')&&$('upCloudModel').value)||'MangaJaNai-2x'}});toast('Настройки апскейла сохранены'+(r.problem?' (движок: '+r.problem+')':''));upLoad()}catch(e){toast(e.message,true)}};
 if($('pipePreset'))$('pipePreset').onchange=savePipePreset;
 if($('pipeBackend'))$('pipeBackend').onchange=savePipeBackend;
+if($('pipeScale'))$('pipeScale').onchange=()=>savePipeScale().catch(e=>toast(e.message,true));
+function procAct(op){const id=PROC_VIEW&&PROC_VIEW.job&&PROC_VIEW.job.id;
+  return api('/api/pipeline',{op,job:id,chapters:cur?[cur]:[]}).then(()=>schedProcStatus(200)).catch(e=>toast(e.message,true))}
+if($('procPause'))$('procPause').onclick=()=>procAct('proc_pause');
+if($('procResume'))$('procResume').onclick=()=>procAct('proc_resume');
+if($('procStop'))$('procStop').onclick=()=>procAct('proc_stop');
 if($('pipeRun'))$('pipeRun').onclick=()=>pipeProcess(false);
 if($('pipeScratch'))$('pipeScratch').onclick=()=>pipeProcess(true);
 bindPipeEditor();

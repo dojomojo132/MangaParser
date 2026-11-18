@@ -149,7 +149,7 @@ RESTART_PORT = 43125
 
 def busy_payload() -> dict:
     """Идёт ли сейчас скачивание/«Обновить»/сборка/раскладка/печать (для безопасного перезапуска сервера). t459: kind=layout тоже busy."""
-    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "backend")} |
+    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "backend", "paused")} |
             {"running_s": round(time.time() - j.get("started", time.time()))}
             for j in list(JOBS.values()) if j.get("state") == "running" and j.get("kind") in BUSY_KINDS]
     q = queue()
@@ -216,7 +216,7 @@ def progress_payload() -> dict:
             qjobs.add(t.get("job"))
             qt.append({k: v.get(k) for k in ("id", "kind", "title", "state", "state_label", "progress", "position",
                                              "not_before", "stopping")})
-    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "threads", "title", "lane", "resources")} |
+    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "threads", "title", "lane", "resources", "stages", "paused")} |
             {"running_s": round(time.time() - j.get("started", time.time())),
              "position": proc_position(j)}
             for j in list(JOBS.values()) if j.get("state") == "running" and j.get("id") not in qjobs]
@@ -3625,8 +3625,10 @@ def new_job(kind: str) -> tuple[str, dict]:
 
 def _progress(job):
     def f(stage, done, total):
-        job.update(stage=stage, done=done, total=total)
+        # stage остаётся короткой строкой (pipeline / cloud / queued): /api/busy читает её как раньше.
+        job.update(stage=stage, done=done, total=total, paused=bool(job.get("pause")))
     f.threads = lambda lst: job.update(threads=lst)  # прогресс каждого потока (layout.threads > 1)
+    f.stages = lambda rows: job.update(stages=list(rows or []), paused=bool(job.get("pause")))
     return f
 
 
@@ -4544,6 +4546,7 @@ def print_preview(name: str, sheets) -> dict:
 
 # ---- t468: отдельное задание «обработка» (page-шаги пресета для всех страниц главы/склейки, в кеш) ----
 PROCESS_JOBS: dict = {}  # имя главы/склейки -> id задания «обработка»
+PROC_CTRL: dict = {}  # id задания -> RunControl (пауза/стоп будят ожидание)
 
 
 def proc_pages(name: str) -> tuple:
@@ -4572,7 +4575,7 @@ def proc_status(names: list) -> dict:
             st = {"ok": False, "error": str(e), "total": 0, "done": 0, "state": "error"}
         j = proc_job_of(n)
         if j:
-            st["job"] = {k: j.get(k) for k in ("id", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "from_scratch", "backend")}
+            st["job"] = {k: j.get(k) for k in ("id", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "from_scratch", "backend", "stages", "paused", "title")}
         else:
             jid = PROCESS_JOBS.get(n)
             fin = JOBS.get(jid) if jid else None
@@ -4583,6 +4586,84 @@ def proc_status(names: list) -> dict:
                 st["job_id"] = jid
         items[n] = st
     return {"ok": True, "active_preset": pipeline.active_preset(), "items": items}
+
+
+def process_heading(names: list) -> str:
+    """Короткая шапка прогресса: название тома или склейки, без «обработка» и имени файла."""
+    names = [str(n) for n in names if n]
+    if not names:
+        return "Обработка"
+    try:
+        lib = library.load(CFG["out"])
+    except Exception:
+        return names[0]
+    titles = []
+    for n in names:
+        bundle = (lib.get("bundles") or {}).get(n)
+        if bundle:
+            titles.append(bundle.get("title") or n)
+            continue
+        ch = (lib.get("chapters") or {}).get(n) or {}
+        proj = (lib.get("projects") or {}).get(ch.get("project") or "") or {}
+        vol = None
+        if ch.get("volume"):
+            vol = next((v for v in proj.get("volumes") or [] if v.get("id") == ch.get("volume")), None)
+        titles.append((vol or {}).get("title") or ch.get("title") or proj.get("title") or n)
+    uniq = list(dict.fromkeys(t for t in titles if t))
+    return uniq[0] if uniq else names[0]
+
+
+def _running_process(body: dict | None = None):
+    body = body or {}
+    jid = str(body.get("job") or "")
+    if jid and jid in JOBS and JOBS[jid].get("kind") == "process" and JOBS[jid].get("state") == "running":
+        return JOBS[jid]
+    for n in body.get("chapters") or []:
+        j = proc_job_of(str(n))
+        if j:
+            return j
+    for j in list(JOBS.values()):
+        if j.get("kind") == "process" and j.get("state") == "running":
+            return j
+    return None
+
+
+def _wake_process(job) -> None:
+    ctrl = PROC_CTRL.get(job.get("id"))
+    if ctrl:
+        ctrl.wake()
+    with PROC_CV:
+        PROC_CV.notify_all()
+
+
+def proc_pause(body: dict | None = None) -> dict:
+    j = _running_process(body)
+    if not j:
+        raise ValueError("обработка не идёт")
+    j["pause"] = True
+    j["paused"] = True
+    return {"ok": True, "job": j["id"], "paused": True}
+
+
+def proc_resume(body: dict | None = None) -> dict:
+    j = _running_process(body)
+    if not j:
+        raise ValueError("нет поставленной на паузу обработки")
+    j["pause"] = False
+    j["paused"] = False
+    _wake_process(j)
+    return {"ok": True, "job": j["id"], "paused": False}
+
+
+def proc_stop(body: dict | None = None) -> dict:
+    j = _running_process(body)
+    if not j:
+        raise ValueError("обработка не идёт")
+    j["cancel"] = True
+    j["pause"] = False
+    j["paused"] = False
+    _wake_process(j)
+    return {"ok": True, "job": j["id"], "stopped": True}
 
 
 def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -> dict:
@@ -4607,9 +4688,11 @@ def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -
     total = sum(len(p[2]) for p in plan)
     jid, job = new_job("process")
     job["backend"] = pipeline.backend_name()
-    label = plan[0][1] if len(plan) == 1 else f"{plan[0][1]} … ({len(plan)} гл.)"
-    job.update(title=("Переобработка: " if from_scratch else "Обработка: ") + label, from_scratch=bool(from_scratch),
-               total=total, nolock=True, names=[nm for _n, nm, _f in plan])  # nolock: долгий 4× не держит общий LOCK
+    from .pipe_fast import RunControl
+    ctrl = RunControl(lambda: bool(job.get("cancel")), lambda: bool(job.get("pause")))
+    PROC_CTRL[jid] = ctrl
+    job.update(title=process_heading([nm for _n, nm, _f in plan]), from_scratch=bool(from_scratch),
+               paused=False, total=total, nolock=True, names=[nm for _n, nm, _f in plan])
     for n, _nm, _f in plan:
         PROCESS_JOBS[n] = jid
 
@@ -4618,22 +4701,36 @@ def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -
         log = lambda *x: job["log"].append(" ".join(map(str, x)))  # noqa: E731
         res = {"ok": True, "pages": 0, "from_cache": 0, "computed": 0, "items": [], "from_scratch": bool(from_scratch)}
         base = 0
-        for i, (n, nm, files) in enumerate(plan, 1):
-            job.update(ch_i=i, ch_n=len(plan), ch_label=nm)
+        try:
+            for i, (n, nm, files) in enumerate(plan, 1):
+                job.update(ch_i=i, ch_n=len(plan), ch_label=nm)
 
-            def prog(stage, d, t, _b=base):
-                job.update(stage=stage, done=_b + d, total=total)
-            recs = pipeline.process_files(files, chapter=nm, from_scratch=bool(from_scratch), log=log, progress=prog,
-                                          cancelled=lambda: bool(job.get("cancel")), skip_legacy=True)
-            hits = sum(1 for r in recs if (r.get("cache") or {}).get("index") == "hit")
-            res["items"].append({"chapter": nm, "records": len(recs), "from_cache": hits})
-            res["pages"] += len(recs)
-            res["from_cache"] += hits
-            res["computed"] += len(recs) - hits
-            base += len(files)
-        res["seconds"] = round(time.time() - t0, 1)
-        log(f"обработка: {res['pages']} стр., из кеша {res['from_cache']}, посчитано {res['computed']}, {res['seconds']} с")
-        return res
+                def prog(stage, d, t, _b=base):
+                    job.update(stage=stage, done=_b + d, total=total, paused=bool(job.get("pause")))
+                prog.stages = lambda rows, _b=base: job.update(stages=list(rows or []), paused=bool(job.get("pause")))
+                try:
+                    recs = pipeline.process_files(
+                        files, chapter=nm, from_scratch=bool(from_scratch), log=log, progress=prog,
+                        cancelled=lambda: bool(job.get("cancel")), skip_legacy=True, control=ctrl,
+                    )
+                except RuntimeError as e:
+                    if "отменено" not in str(e):
+                        raise
+                    res["stopped"] = True
+                    res["seconds"] = round(time.time() - t0, 1)
+                    log("остановка: готовые страницы в кеше")
+                    return res
+                hits = sum(1 for r in recs if (r.get("cache") or {}).get("index") == "hit")
+                res["items"].append({"chapter": nm, "records": len(recs), "from_cache": hits})
+                res["pages"] += len(recs)
+                res["from_cache"] += hits
+                res["computed"] += len(recs) - hits
+                base += len(files)
+            res["seconds"] = round(time.time() - t0, 1)
+            log(f"обработка: {res['pages']} стр., из кеша {res['from_cache']}, посчитано {res['computed']}, {res['seconds']} с")
+            return res
+        finally:
+            PROC_CTRL.pop(jid, None)
     run_job(job, _go)
     return {"ok": True, "job": jid, "total": total}
 
@@ -4657,7 +4754,9 @@ def pipeline_api(body: dict | None = None) -> dict:
     if op == "settings":
         if "backend" in body:
             pipeline.save_backend(body.get("backend"))
-        if "active_preset" in body or "backend" not in body:
+        if "upscale_scale" in body:
+            pipeline.save_upscale_scale(body.get("upscale_scale"))
+        if "active_preset" in body or ("backend" not in body and "upscale_scale" not in body):
             saved = pipeline.save_active_preset(body.get("active_preset"))
         else:
             saved = {}
@@ -4668,7 +4767,13 @@ def pipeline_api(body: dict | None = None) -> dict:
             raise ValueError("нужен page_key (глава/файл)")
         pipeline.default_cache().set_page_preset(key, body.get("preset"))
         return pipeline.api_state()
-    if op in ("proc_status", "proc_start"):  # t468
+    if op in ("proc_status", "proc_start", "proc_pause", "proc_resume", "proc_stop"):
+        if op == "proc_pause":
+            return proc_pause(body)
+        if op == "proc_resume":
+            return proc_resume(body)
+        if op == "proc_stop":
+            return proc_stop(body)
         names = body.get("chapters") or ([body["chapter"]] if body.get("chapter") else [])
         if op == "proc_status":
             return proc_status(names)
@@ -5147,6 +5252,11 @@ class H(BaseHTTPRequestHandler):
                 if j.get("stage") != "queued" and j.get("kind") not in ("upscale", "process"):  # t306/t468: апскейл и обработку можно остановить на ходу
                     raise ValueError("задача уже выполняется — отменить можно только ожидающую в очереди обработки")
                 j["cancel"] = True
+                j["pause"] = False
+                j["paused"] = False
+                ctrl = PROC_CTRL.get(j.get("id"))
+                if ctrl:
+                    ctrl.wake()
                 with PROC_CV:
                     PROC_CV.notify_all()
                 return self._json({"ok": True})
