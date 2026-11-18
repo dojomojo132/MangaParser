@@ -12,6 +12,42 @@ import time
 from pathlib import Path
 
 
+class PipeStopped(RuntimeError):
+    """Остановка. records — уже записанные страницы, done — сколько исходников готово из total."""
+
+    def __init__(self, records, done: int, total: int):
+        super().__init__("отменено")
+        self.records = [dict(r) for r in (records or [])]
+        self.done = int(done or 0)
+        self.total = int(total or 0)
+
+
+def stopped_summary(records, done: int, total: int, *, seconds=None, from_scratch: bool = False) -> dict:
+    """Итог задания после стопа. Это не ошибка: готовое остаётся, остальное — по «Продолжить»."""
+    items = [dict(r) for r in (records or [])]
+    hits = sum(1 for r in items if (r.get("cache") or {}).get("index") == "hit")
+    done_n = int(done or 0)
+    total_n = int(total or 0)
+    out = {
+        "ok": True,
+        "stopped": True,
+        "pages": done_n,
+        "total": total_n,
+        "from_cache": hits,
+        "computed": len(items) - hits,
+        "items": items,
+        "from_scratch": bool(from_scratch),
+        "message": f"остановлено: готово {done_n} из {total_n}, остальное — по «Продолжить»",
+    }
+    if seconds is not None:
+        out["seconds"] = seconds
+    return out
+
+
+def _is_stop(err: BaseException) -> bool:
+    return isinstance(err, PipeStopped) or (isinstance(err, RuntimeError) and "отменено" in str(err))
+
+
 class RunControl:
     """Пауза между пачками и остановка. Проверка дешёвая, будить — wake()."""
 
@@ -474,6 +510,13 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
     gpu.join()
     post.join()
     if err:
+        if all(_is_stop(e) for e in err):
+            out = []
+            for i in range(len(files)):
+                out.extend(slots.get(i) or [])
+            with state_lock:
+                ready = done_n[0]
+            raise PipeStopped(out, ready, len(files))
         raise err[0]
     out = []
     for i in range(len(files)):

@@ -629,7 +629,7 @@ html.lvblur{--cblur:14px}
 .crow .cst{flex:none;display:flex;align-items:center}
 .crow .cst .stc{width:34px;height:34px}
 /* t468: статус и кнопка «Обработать/Переобработать» */
-.procst{font-size:11px;color:#8a93a0;white-space:nowrap;margin:0 6px}.procst.done{color:#5cb85c}.procst.part{color:#e0a800}.procst.run{color:#4da3ff}.procst.none{color:#8a93a0}
+.procst{font-size:11px;color:#8a93a0;white-space:nowrap;margin:0 6px}.procst.done{color:#5cb85c}.procst.part{color:#e0a800}.procst.run{color:#4da3ff}.procst.none{color:#8a93a0}.procst.stop{color:var(--text,#e6e6e6);white-space:normal}
 .pipe-steps .row{margin:4px 0 4px 12px}
 .pipe-bars{margin:4px 0 8px}
 .pipe-bars .pl,.jb .pl{display:flex;justify-content:space-between;gap:8px;font-size:12px}
@@ -1449,7 +1449,9 @@ setInterval(()=>{if(!document.hidden)pollQ()},5000);pollQ();
   const RES={gpu:'видеокарта',cpu:'процессор',light:'фон'};
   const resTxt=t=>((t.resources||[]).map(x=>RES[x]||x).join(' + '));
   const pct=p=>p&&p.total?Math.round(100*p.done/p.total):0;
-  const row=(t,isQ)=>{if(!isQ&&t.kind==='process'&&(t.stages||[]).length){
+  const row=(t,isQ)=>{if(!isQ&&t.result&&t.result.stopped){
+    return `<div class="jb"><div class="jt"><b title="${esc(t.title||'')}">${esc(t.title||'Обработка')}</b><span>остановлено</span></div><div class="jm">${esc(t.result.message||'')}</div></div>`}
+  if(!isQ&&t.kind==='process'&&(t.stages||[]).length){
     const ctrl=t.paused?`<button class="link" data-presume="${esc(t.id)}">Продолжить</button><button class="link" data-pstop="${esc(t.id)}">Стоп</button>`:`<button class="link" data-ppause="${esc(t.id)}">Пауза</button><button class="link" data-pstop="${esc(t.id)}">Стоп</button>`;
     return `<div class="jb"><div class="jt"><b title="${esc(t.title||'')}">${esc(t.title||'Обработка')}</b></div>${stageBars(t.stages,t.paused)}<div class="ctrl">${ctrl}</div></div>`}
   const p=isQ?(t.progress||{}):t,pc=pct(p),thr=(t.threads||[]);
@@ -2712,10 +2714,10 @@ async function refreshProcStatus(){
   if(!names.length)return;
   let r;try{r=await api('/api/pipeline',{op:'proc_status',chapters:names.slice(0,400)})}catch(e){return}
   const it=r.items||{};let running=false;
-  const sum=list=>{let t=0,d=0,job=null,lg=0,err='',offer=false,jid='';list.forEach(n=>{const x=it[n];if(!x)return;t+=x.total||0;d+=x.done||0;lg+=x.legacy_pages||0;if(x.job&&!job)job=x.job;if(!err&&x.error){err=x.error;offer=!!x.offer_local;jid=x.job_id||''}});return{t,d,job,lg,err,offer,jid}};
+  const sum=list=>{let t=0,d=0,job=null,lg=0,err='',offer=false,jid='',stopped=false,message='';list.forEach(n=>{const x=it[n];if(!x)return;t+=x.total||0;d+=x.done||0;lg+=x.legacy_pages||0;if(x.job&&!job)job=x.job;if(!err&&x.error){err=x.error;offer=!!x.offer_local;jid=x.job_id||''}if(x.stopped&&x.message){stopped=true;message=x.message}});return{t,d,job,lg,err,offer,jid,stopped,message}};
   els.forEach(el=>{const a=sum(procNamesOf(el));const nx=el.nextElementSibling;const btn=nx&&nx.classList.contains('pproc')?nx:null;
     const panel=el.id==='procSt';
-    el.classList.remove('done','part','run','none');
+    el.classList.remove('done','part','run','none','stop');
     if(panel){PROC_VIEW=a;renderPipeSteps()}
     if(a.job){running=true;const j=a.job;
       if(j.stages&&j.stages.length&&j.stage!=='cloud'&&j.backend!=='cloud'){
@@ -2726,6 +2728,9 @@ async function refreshProcStatus(){
       const cloud=j.backend==='cloud'||j.stage==='cloud'?' · облако':'';el.textContent=j.stage==='queued'?'в очереди':`${j.from_scratch?'переобработка':'идёт'} ${j.done||0}/${j.total||0}${cloud}`;el.classList.add('run');
       if(btn){btn.hidden=false;btn.disabled=true;btn.textContent='идёт…'}return}
     if(panel)showProcCtrl(null);
+    if(panel&&a.stopped&&a.message&&!a.err){el.textContent=a.message;el.classList.add('stop');el.title='';
+      if(btn){btn.hidden=false;btn.disabled=false;btn.textContent='Продолжить';btn.dataset.again='';btn.title='Продолжить с уже готовых страниц'}
+      return}
     if(a.err){el.textContent='не вышло';el.title=a.err;el.classList.add('part');
       if(btn){btn.hidden=false;btn.disabled=false;btn.textContent='Обработать'}
       if(a.offer&&a.jid&&!PROC_SEEN[a.jid]){PROC_SEEN[a.jid]=1;const names=procNamesOf(el);const again=!!(btn&&btn.dataset.again==='1');

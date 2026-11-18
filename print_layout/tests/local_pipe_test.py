@@ -370,6 +370,143 @@ class LocalRunTests(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertTrue(all(Path(r["final_path"]).is_file() for r in recs))
 
+    def _assert_stop_result(self, exc, ready: int, total: int, names: list[str]):
+        self.assertIn("отменено", str(exc))
+        records = getattr(exc, "records", None)
+        self.assertIsNotNone(records, "стоп выбросил отмену без списка записанных страниц")
+        self.assertEqual(exc.done, ready)
+        self.assertEqual(exc.total, total)
+        self.assertEqual([Path(r["src"]).name for r in records], names)
+        self.assertTrue(all(Path(r["final_path"]).is_file() for r in records))
+        from print_layout.pipe_fast import stopped_summary
+        res = stopped_summary(records, exc.done, exc.total, from_scratch=False)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["stopped"])
+        self.assertNotIn("error", res)
+        self.assertEqual(res["pages"], ready)
+        self.assertEqual(res["total"], total)
+        self.assertEqual([Path(r["src"]).name for r in res["items"]], names)
+        self.assertEqual(
+            res["message"],
+            f"остановлено: готово {ready} из {total}, остальное — по «Продолжить»",
+        )
+        return res
+
+    def test_stop_result_reports_written_pages(self):
+        """Стоп посреди домашней обработки: итог — уже записанные страницы, не pages:0."""
+        calls = []
+        state = {"cancel": False}
+        ctrl = RunControl(lambda: state["cancel"], lambda: False)
+
+        def runner(inputs, cfg, tile, on_ready, cancelled):
+            if calls:
+                state["cancel"] = True
+                raise RuntimeError("отменено")
+            calls.append(len(inputs))
+            for i, src in enumerate(inputs):
+                on_ready(i, _resize(src, int(cfg["scale"])))
+            return {"backend": "local", "tile": tile, "wall_s": 0.01}
+
+        cfg, preset = self.live.cfg(2, chunk=1)
+        for i, name in enumerate(("a.png", "b.png", "c.png")):
+            _page(self.src / name, seed=11 + i)
+        with self.assertRaises(RuntimeError) as ctx:
+            pipeline.process_files(
+                [self.src / "a.png", self.src / "b.png", self.src / "c.png"],
+                chapter="ch", preset=preset, live_config=cfg, batch_runner=runner,
+                control=ctrl, log=lambda *a: None,
+            )
+        res = self._assert_stop_result(ctx.exception, 1, 3, ["a.png"])
+        from print_layout import server
+        from print_layout.pipe_fast import PipeStopped
+        saved_jobs, saved_proc = dict(server.JOBS), dict(server.PROCESS_JOBS)
+        real_pages, real_pf, real_ps = server.proc_pages, pipeline.process_files, pipeline.pages_status
+        files = [self.src / n for n in ("a.png", "b.png", "c.png")]
+
+        def raise_stop(*_a, **_k):
+            raise PipeStopped(ctx.exception.records, ctx.exception.done, ctx.exception.total)
+
+        server.JOBS.clear()
+        server.PROCESS_JOBS.clear()
+        server.proc_pages = lambda name: (name, files)
+        pipeline.pages_status = lambda files, **_k: {"ok": True, "total": len(list(files)), "done": 0}
+        pipeline.process_files = raise_stop
+        try:
+            started = server.proc_start(["ch"])
+            jid = started["job"]
+            t1 = time.time()
+            job = server.JOBS[jid]
+            while job.get("state") != "done" and time.time() - t1 < 5:
+                time.sleep(0.02)
+                job = server.JOBS[jid]
+            got = job.get("result") or {}
+            self.assertEqual(got.get("pages"), 1)
+            self.assertEqual(got.get("total"), 3)
+            self.assertEqual([Path(r["src"]).name for r in got.get("items") or []], ["a.png"])
+            self.assertNotIn("error", got)
+            self.assertEqual(got.get("message"), res["message"])
+            self.assertTrue(got.get("ok"))
+            shown = [j for j in server.progress_payload()["jobs"] if j.get("id") == jid]
+            self.assertEqual(len(shown), 1)
+            self.assertEqual(shown[0]["result"]["pages"], 1)
+            self.assertEqual(Path(shown[0]["result"]["items"][0]["src"]).name, "a.png")
+            self.assertIn("готово 1 из 3", shown[0]["result"]["message"])
+            json.dumps(shown[0]["result"])
+            st = server.proc_status(["ch"])["items"]["ch"]
+            self.assertTrue(st.get("stopped"))
+            self.assertEqual(st.get("message"), res["message"])
+            self.assertNotIn("error", st)
+        finally:
+            pipeline.process_files = real_pf
+            pipeline.pages_status = real_ps
+            server.proc_pages = real_pages
+            server.JOBS.clear()
+            server.JOBS.update(saved_jobs)
+            server.PROCESS_JOBS.clear()
+            server.PROCESS_JOBS.update(saved_proc)
+
+    def test_pause_then_stop_result_reports_written_pages(self):
+        """Пауза, затем стоп: в итоге только страницы, которые уже записаны."""
+        calls = []
+        state = {"pause": False, "cancel": False}
+        ctrl = RunControl(lambda: state["cancel"], lambda: state["pause"])
+
+        def runner(inputs, cfg, tile, on_ready, cancelled):
+            calls.append(len(inputs))
+            for i, src in enumerate(inputs):
+                on_ready(i, _resize(src, int(cfg["scale"])))
+            if len(calls) == 1:
+                state["pause"] = True
+            return {"backend": "local", "tile": tile, "wall_s": 0.01}
+
+        cfg, preset = self.live.cfg(2, chunk=1)
+        _page(self.src / "a.png", seed=21)
+        _page(self.src / "b.png", seed=22)
+        box = {}
+
+        def work():
+            try:
+                pipeline.process_files(
+                    [self.src / "a.png", self.src / "b.png"], chapter="ch", preset=preset,
+                    live_config=cfg, batch_runner=runner, control=ctrl, log=lambda *a: None,
+                )
+            except Exception as e:
+                box["err"] = e
+
+        thr = threading.Thread(target=work)
+        thr.start()
+        t0 = time.time()
+        while len(calls) < 1 and time.time() - t0 < 5:
+            time.sleep(0.02)
+        time.sleep(0.35)
+        self.assertEqual(calls, [1])
+        state["cancel"] = True
+        state["pause"] = False
+        ctrl.wake()
+        thr.join(5)
+        self.assertFalse(thr.is_alive())
+        self._assert_stop_result(box["err"], 1, 2, ["a.png"])
+
     def test_stage_board_reaches_done(self):
         class Prog:
             def __init__(self):
