@@ -1331,3 +1331,52 @@ def folder_op(out_root: Path, op: str, body: dict) -> dict:
             raise ValueError("неизвестная операция")
         save(out_root, lib)
         return res
+
+
+# Устойчивая запись подменяет save/load ниже. Тела выше не трогаем: их же меняет ускорение библиотеки.
+_BLOCKED: set[str] = set()
+_WARN = {"text": "", "path": ""}
+
+
+def last_warning() -> str:
+    return _WARN["text"]
+
+
+def _load_resilient(out_root: Path) -> dict:
+    p = lib_path(out_root)
+    if not p.is_file():
+        _BLOCKED.discard(str(p))
+        if _WARN["path"] == str(p):
+            _WARN.update(text="", path="")
+        return _empty()
+    from .jsonstore import read_resilient
+    data, warn, blocked = read_resilient(p)
+    if blocked:
+        _BLOCKED.add(str(p))
+    else:
+        _BLOCKED.discard(str(p))
+    if warn:
+        _WARN.update(text=warn, path=str(p))
+    elif _WARN["path"] == str(p):
+        _WARN.update(text="", path="")
+    if not isinstance(data, dict):
+        _BLOCKED.add(str(p))
+        _WARN.update(text=f"Файл {p.name} не похож на библиотеку. Не перезаписываю.", path=str(p))
+        data = _empty()
+    for key, value in _empty().items():
+        data.setdefault(key, value)
+    _ensure_bundle_nums(data)
+    return data
+
+
+def _save_resilient(out_root: Path, lib: dict) -> None:
+    from .jsonstore import write_json
+    p = lib_path(out_root)
+    if str(p) in _BLOCKED:
+        return
+    clean = {key: value for key, value in lib.items() if not str(key).startswith("_")}
+    write_json(p, clean, backups=True)
+
+
+load = _load_resilient
+save = _save_resilient

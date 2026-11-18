@@ -2215,7 +2215,7 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
         if is_active():
             built = try_build_chapter(chapter_dir, out_root, pages, opts, log=log, progress=progress,
                                       name=name, labels=labels, extra_manifest=extra_manifest,
-                                      reuse_from=reuse_from)
+                                      reuse_from=reuse_from, cover_meta=cover_meta)
             if isinstance(built, dict) and built.get("delegate"):
                 pages = built.get("pages") or pages
                 labels = built.get("labels") or labels
@@ -2477,7 +2477,8 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
                 "sheet_list": sheets_meta, "reused_sheets": reused_n, "code_ver": CODE_VER, "cfg_fp": cfg_fp(), "upscale": upscale.pages_fp(pages),
                 **({"normalize": norm_man} if norm_man else {}),
                 **({"saddle_fp": saddle_fp(opts)} if _sewn(opts) else {})}
-    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    from .jsonstore import write_json
+    write_json(out / "manifest.json", manifest, backups=False)
     if progress:
         progress("layout", len(groups), len(groups))
     log(f"  PDF: {pdf}  ({len(groups)} листов, проблем: {len(problems)})")

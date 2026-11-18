@@ -611,7 +611,7 @@ def run_cloud(files, *, chapter: str, preset: str | None = None, from_scratch: b
     out_at: dict[int, list] = {}
     pending = []
     finished = 0
-    claimed: list[str] = []
+    claimed: list = []
 
     def report(done: int) -> None:
         if not progress:
@@ -625,7 +625,7 @@ def run_cloud(files, *, chapter: str, preset: str | None = None, from_scratch: b
         for i, src in enumerate(files):
             if cancelled and cancelled():
                 raise RuntimeError("отменено")
-            page_key = pipeline.page_key_of(chapter, src.name)
+            page_key = pipeline.page_key_of(chapter, src.name, src)
             name = pipeline.page_preset_for(src, chapter, preset, cache)
             if not name:
                 if skip_legacy:
@@ -654,17 +654,17 @@ def run_cloud(files, *, chapter: str, preset: str | None = None, from_scratch: b
         kept = []
         for item in pending:
             src = Path(item["src"])
-            if not pipeline.try_claim(cache, chapter, src.name):
+            if not pipeline.try_claim(cache, chapter, src.name, src=src):
                 if from_scratch:
                     if log:
                         log(f"  {src.name}: уже считает другая машина, с нуля здесь не дублирую")
                     continue
-                pipeline.wait_foreign_claim(cache, chapter, src.name, log=log, cancelled=cancelled)
-                if not pipeline.try_claim(cache, chapter, src.name):
+                pipeline.wait_foreign_claim(cache, chapter, src.name, log=log, cancelled=cancelled, src=src)
+                if not pipeline.try_claim(cache, chapter, src.name, src=src):
                     if log:
                         log(f"  {src.name}: захват всё ещё у другой машины — пропускаю")
                     continue
-            claimed.append(src.name)
+            claimed.append(src)
             kept.append(item)
         pending = kept
         if not pending:
@@ -731,6 +731,6 @@ def run_cloud(files, *, chapter: str, preset: str | None = None, from_scratch: b
             report(min(total, sent_done))
         return [rec for i in range(total) for rec in out_at.get(i, [])]
     finally:
-        for name in claimed:
-            pipeline.release_claim(cache, chapter, name)
+        for src in claimed:
+            pipeline.release_claim(cache, chapter, Path(src).name, src=Path(src))
         pipeline.src_memo_flush(cache)

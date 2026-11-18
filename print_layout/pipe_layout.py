@@ -31,17 +31,20 @@ def mm0(v: float) -> int:
     return int(round(v * LAYOUT_DPI / 25.4))
 
 
-def layout_at_300() -> dict:
+def layout_at_300(glue_mm: float | None = None, margin_mm: float | None = None) -> dict:
+    """Поля и склейка. None — как раньше (3 мм и 5 мм). Число из панели подставляется как есть."""
     u = MP220_UNPRINTABLE_MM
+    margin = MAX_A4_MARGIN_MM if margin_mm is None else float(margin_mm)
+    glue = GLUE_MM if glue_mm is None else float(glue_mm)
     out = [
-        mm0(max(MAX_A4_MARGIN_MM, u[k] + SAFETY_MM + MARKS_NEED_MM + 0.05))
+        mm0(max(margin, u[k] + SAFETY_MM + MARKS_NEED_MM + 0.05))
         for k in ("left", "right", "top", "bottom")
     ]
     for i, k in ((2, "top"), (3, "bottom")):
         out[i] = max(out[i], mm0(u[k] + SAFETY_MM) + LABEL_STRIP0)
     ml, mr, mt, mb = out
     ch = SHEET0_H - mt - mb
-    gc, gg = SHEET0_W // 2, mm0(GLUE_MM)
+    gc, gg = SHEET0_W // 2, mm0(max(0.0, glue))
     cw = min(gc - gg - ml, SHEET0_W - mr - gc - gg)
     clip = (
         mm0(u["left"] + SAFETY_MM),
@@ -84,22 +87,23 @@ class Geom:
         return v * 25.4 / self.dpi
 
 
-def geometry(dpi: int = 600) -> Geom:
+def geometry(dpi: int = 600, glue_mm: float | None = None, margin_mm: float | None = None) -> Geom:
     if dpi % LAYOUT_DPI != 0:
         raise ValueError(f"dpi должен быть кратен {LAYOUT_DPI}, получено {dpi}")
     sc = dpi // LAYOUT_DPI
-    clip = tuple(v * sc for v in L300["clip"])
-    cw, ch = L300["cw"] * sc, L300["ch"] * sc
-    gc, gg = L300["gc"] * sc, L300["gg"] * sc
+    base = L300 if glue_mm is None and margin_mm is None else layout_at_300(glue_mm, margin_mm)
+    clip = tuple(v * sc for v in base["clip"])
+    cw, ch = base["cw"] * sc, base["ch"] * sc
+    gc, gg = base["gc"] * sc, base["gg"] * sc
     return Geom(
         dpi=dpi,
         scale=sc,
         sheet_w=SHEET0_W * sc,
         sheet_h=SHEET0_H * sc,
-        ml=L300["ml"] * sc,
-        mr=L300["mr"] * sc,
-        mt=L300["mt"] * sc,
-        mb=L300["mb"] * sc,
+        ml=base["ml"] * sc,
+        mr=base["mr"] * sc,
+        mt=base["mt"] * sc,
+        mb=base["mb"] * sc,
         cw=cw,
         ch=ch,
         gc=gc,
@@ -108,9 +112,9 @@ def geometry(dpi: int = 600) -> Geom:
         w_mark=MARK_PX0 * sc,
         x_left=gc - gg - cw,
         x_right=gc + gg,
-        y_page=L300["mt"] * sc,
-        cw_mm=L300["cw"] / LAYOUT_DPI * 25.4,
-        ch_mm=L300["ch"] / LAYOUT_DPI * 25.4,
+        y_page=base["mt"] * sc,
+        cw_mm=base["cw"] / LAYOUT_DPI * 25.4,
+        ch_mm=base["ch"] / LAYOUT_DPI * 25.4,
     )
 
 
