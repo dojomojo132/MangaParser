@@ -2899,7 +2899,6 @@ $('printSched').onclick=async()=>{
 function compactR(a){const out=[];for(let i=0;i<a.length;i++){let j=i;while(j+1<a.length&&a[j+1]===a[j]+1)j++;out.push(j>i?a[i]+'–'+a[j]:''+a[i]);i=j}return out.join(', ')}
 
 loadList().then(()=>{const q=new URLSearchParams(location.search).get('chapter');if(q)openChapter(q)});
-setInterval(()=>{if(!busy&&!document.hidden&&!$('modal2').classList.contains('on'))loadList().catch(()=>{})},30000);
 
 /* ---------- удаление в корзину ---------- */
 function delRows(list,blocked){return list.map(x=>`<li${blocked[x.name]?' style="color:#c0392b"':''}>${esc(x.title)} <small style="opacity:.6">${esc(x.name)}${x.reason?' · '+esc(x.reason):''}</small>${blocked[x.name]?`<br><small>⚠ ${esc(blocked[x.name])} — не удаляю</small>`:''}</li>`).join('')}

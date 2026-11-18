@@ -1,7 +1,6 @@
 """Направление чтения: авто (по .source.json главы / большинству глав склейки) | ltr | rtl."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 MODES = ("auto", "ltr", "rtl")
@@ -20,7 +19,9 @@ def norm_mode(v, legacy_rtl: bool = False) -> str:
 def site_reading(d: Path) -> str | None:
     """'rtl' | 'ltr' | None (нет .source.json / поле пустое). vertical считается ltr."""
     try:
-        r = json.loads((Path(d) / ".source.json").read_text(encoding="utf-8")).get("reading")
+        from .fscache import read_json
+        data = read_json(Path(d) / ".source.json")
+        r = data.get("reading") if isinstance(data, dict) else None
     except (OSError, ValueError, AttributeError):
         return None
     r = str(r or "").strip().lower()

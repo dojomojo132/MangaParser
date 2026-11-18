@@ -25,10 +25,12 @@ def marks_path(out_root: Path) -> Path:
 
 
 def _read(p: Path, default):
+    from .fscache import read_json
     try:
-        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else default
-    except ValueError:
+        data = read_json(p)
+    except OSError:
         return default
+    return default if data is None else data
 
 
 def load_marks(out_root: Path) -> dict:

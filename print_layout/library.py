@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -46,7 +47,11 @@ def load(out_root: Path) -> dict:
     if not p.is_file():
         return _empty()
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        from .fscache import read_text
+        text = read_text(p)
+        if text is None:
+            text = p.read_text(encoding="utf-8")
+        data = json.loads(text)
     except ValueError:
         # битый файл не затираем: откладываем копию рядом и начинаем заново
         p.replace(p.with_name(p.name + f".broken-{time.strftime('%Y%m%d%H%M%S')}"))
@@ -218,13 +223,19 @@ def save(out_root: Path, lib: dict) -> None:
     tmp = p.with_name(p.name + ".part")
     tmp.write_text(json.dumps(lib, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(p)
+    from .fscache import invalidate
+    invalidate(p)
 
 
 def _json(p: Path) -> dict:
+    from .fscache import read_json
     try:
-        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-    except ValueError:
+        data = read_json(p)
+    except OSError:
         return {}
+    if data is None:
+        return {}
+    return data
 
 
 def _numkey(v) -> tuple:
@@ -630,11 +641,71 @@ def _rebind(lib, name: str, d: Path, out_root: Path) -> dict:
     return rec
 
 
-def sync(input_root: Path, out_root: Path, save_file: bool = True) -> dict:
-    """Привязать новые папки downloads к проектам, отметить пропавшие, скрыть дубли, подтянуть названия."""
+def _stat_sig(path: Path):
+    from .fscache import cached_stat
+    st = cached_stat(path)
+    if st is None:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _facts_sig(chapter_dir: Path, out_root: Path) -> tuple:
+    """Входы facts(): папка, .source.json, cover_meta.json. Тот же набор — тот же разбор."""
+    d = Path(chapter_dir)
+    return (_stat_sig(d), _stat_sig(d / ".source.json"), _stat_sig(Path(out_root) / d.name / "cover_meta.json"))
+
+
+_TITLE_SIG: dict[tuple, tuple] = {}
+
+
+def _mtime_sum(root: Path) -> tuple[int, int]:
+    """Сумма mtime корня и непосредственных подпапок и их число. Без чтения файлов."""
+    root = Path(root)
+    total, n = 0, 0
+    try:
+        total += root.stat().st_mtime_ns
+    except OSError:
+        return 0, 0
+    try:
+        with os.scandir(root) as it:
+            for entry in it:
+                try:
+                    if not entry.is_dir():
+                        continue
+                    total += entry.stat().st_mtime_ns
+                    n += 1
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return total, n
+
+
+def cheap_rev(input_root: Path, out_root: Path) -> str:
+    """Отпечаток без обхода страниц: mtime library.json, папок загрузок и папок сборок.
+
+    Папка сборки меняет mtime, когда появляются manifest.json / prints.json, поэтому готовая
+    сборка и отметка печати двигают rev так же, как новая глава в downloads.
+    """
+    lib_m = 0
+    try:
+        lib_m = lib_path(out_root).stat().st_mtime_ns
+    except OSError:
+        pass
+    din, nin = _mtime_sum(Path(input_root))
+    dout, nout = _mtime_sum(Path(out_root))
+    return f"{lib_m:x}.{din:x}.{nin:x}.{dout:x}.{nout:x}"
+
+
+def sync(input_root: Path, out_root: Path, save_file: bool = True, present: dict | None = None) -> dict:
+    """Привязать новые папки downloads к проектам, отметить пропавшие, скрыть дубли, подтянуть названия.
+
+    present — уже собранный {имя: папка}, чтобы /api/chapters не обходил downloads второй раз.
+    """
     with _LOCK:
         lib = load(out_root)
-        present = {d.name: d for d in list_chapters(input_root)}
+        if present is None:
+            present = {d.name: d for d in list_chapters(input_root)}
         before = json.dumps(lib, sort_keys=True, ensure_ascii=False)
         for name, d in present.items():
             c = lib["chapters"].get(name)
@@ -649,9 +720,13 @@ def sync(input_root: Path, out_root: Path, save_file: bool = True) -> dict:
                 if c.get("title_auto") or not c.get("manual"):
                     p = lib["projects"].get(c["project"])
                     if p and p.get("title_auto") and not p.get("title_from_site"):
-                        f = facts(d, out_root)
-                        if _better_title(f["series"], p["title"]):
-                            p["title"] = _nice_title(f["series"])
+                        sig = _facts_sig(d, out_root)
+                        key = (str(Path(out_root)), name)
+                        if _TITLE_SIG.get(key) != sig:
+                            f = facts(d, out_root)
+                            _TITLE_SIG[key] = sig
+                            if _better_title(f["series"], p["title"]):
+                                p["title"] = _nice_title(f["series"])
         for name, c in lib["chapters"].items():
             if name not in present:
                 c["missing"] = True

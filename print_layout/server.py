@@ -34,7 +34,8 @@ from urllib.parse import quote, unquote, urlparse, parse_qs
 
 from . import auth, library, printed, site_requests, tasks, trash, upscale
 from .__main__ import DEFAULT_IN, DEFAULT_OUT
-from .layout import Options, build_bundle, build_chapter, list_chapters, list_pages, excluded_names, set_excluded
+from .layout import (Options, build_bundle, build_chapter, cached_pages, excluded_names, list_chapters,
+                     list_pages, pipeline_enabled, set_excluded)
 from .sources.base import AuthRequired, normalize_url
 
 _safe_stdio()
@@ -51,18 +52,89 @@ def queue() -> "tasks.Queue | None":
 
 
 def _read_json(p: Path):
+    from .fscache import read_json
     try:
-        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
-    except ValueError:
+        return read_json(p)
+    except OSError:
         return None
+
+
+_NO_THUMB = object()
+
+
+def _thumb_url(name: str, pages: list[Path]) -> str:
+    """Версия в адресе — mtime первой страницы, чтобы долгий кеш браузера не показывал старый кадр."""
+    ver = 0
+    if pages:
+        from .fscache import cached_stat
+        st = cached_stat(pages[0])
+        if st is not None:
+            ver = st.st_mtime_ns
+    return "/thumb/" + quote(name) + ".jpg?v=" + format(ver, "x")
+
+
+def _substitutes_pages(d: Path) -> bool:
+    """Старый апскейл может подменить первую страницу файлом из другой папки — тогда mtime главы недостаточно."""
+    if not upscale.UP_ROOT:
+        return False
+    on = pipeline_enabled()
+    if on is True:
+        return False
+    if on is None:
+        return True
+    try:
+        r = upscale.root()
+        d = Path(d)
+        if r is None or d.parent == r or d.parent.parent == r:
+            return False
+        return bool(upscale.is_active(d.name))
+    except Exception:
+        return True
+
+
+def _thumb_fresh(d: Path, t: Path):
+    """Готовый файл миниатюры, если он не старше первой страницы. None — надо смотреть страницы."""
+    try:
+        if not t.is_file():
+            return None
+        ts = t.stat()
+    except OSError:
+        return None
+    cached = cached_pages(d)
+    if cached is not None:
+        if not cached:
+            return _NO_THUMB
+        try:
+            if ts.st_mtime >= cached[0].stat().st_mtime:
+                return t
+        except OSError:
+            return None
+        return None
+    try:
+        if ts.st_mtime >= Path(d).stat().st_mtime:
+            return t
+    except OSError:
+        return None
+    return None
 
 
 def thumb_path(d: Path) -> Path | None:
+    d = Path(d)
+    t = CFG["out"] / "_thumbs" / f"{d.name}.jpg"
+    if not _substitutes_pages(d):
+        fresh = _thumb_fresh(d, t)
+        if fresh is _NO_THUMB:
+            return None
+        if fresh is not None:
+            return fresh
     pages = list_pages(d, include_excluded=True)
     if not pages:
         return None
-    t = CFG["out"] / "_thumbs" / f"{d.name}.jpg"
-    if not t.is_file() or t.stat().st_mtime < pages[0].stat().st_mtime:
+    try:
+        stale = (not t.is_file()) or t.stat().st_mtime < pages[0].stat().st_mtime
+    except OSError:
+        stale = True
+    if stale:
         from PIL import Image
         t.parent.mkdir(parents=True, exist_ok=True)
         with Image.open(pages[0]) as im:
@@ -319,6 +391,66 @@ def lib_now() -> dict:
     except Exception as e:  # noqa: BLE001
         print(f"[poster] пропуск: {e}")
     return lib
+
+
+_BG_LOCK = threading.Lock()
+_BG_SYNC = {"running": False, "seen": None, "thread": None}
+
+
+def schedule_library_sync(rev: str | None = None) -> None:
+    """Полная сверка downloads с library.json не на пути /api/library/rev: один фоновый проход на отпечаток."""
+    if rev is None:
+        rev = library.cheap_rev(CFG["input"], CFG["out"])
+    with _BG_LOCK:
+        if _BG_SYNC["running"] or _BG_SYNC["seen"] == rev:
+            return
+        _BG_SYNC["running"] = True
+        _BG_SYNC["seen"] = rev
+
+        def job():
+            try:
+                library.sync(CFG["input"], CFG["out"])
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            finally:
+                with _BG_LOCK:
+                    _BG_SYNC["running"] = False
+                    try:
+                        _BG_SYNC["seen"] = library.cheap_rev(CFG["input"], CFG["out"])
+                    except Exception:  # noqa: BLE001
+                        _BG_SYNC["seen"] = rev
+
+        t = threading.Thread(target=job, name="library-sync", daemon=True)
+        _BG_SYNC["thread"] = t
+        t.start()
+
+
+def chapters_payload() -> dict:
+    """Дерево библиотеки за один обход папок: сводки глав общие для дерева и склеек."""
+    from .fscache import batch
+    with batch():
+        return _chapters_payload()
+
+
+def _chapters_payload() -> dict:
+    root = Path(CFG["input"])
+    present_list = list_chapters(root)
+    lib = library.sync(root, CFG["out"], present={d.name: d for d in present_list})
+    try:
+        _auto_posters(lib)
+    except Exception as e:  # noqa: BLE001
+        print(f"[poster] пропуск: {e}")
+    infos: dict = {}
+    known = lib.get("chapters") or {}
+    for d in present_list:
+        if (known.get(d.name) or {}).get("hidden"):
+            continue
+        infos[d.name] = chapter_info(d, lib=lib)
+    for bid, rec in (lib.get("bundles") or {}).items():
+        infos[bid] = chapter_info(rec, lib=lib)
+    return {"input": str(CFG["input"]), "out": str(CFG["out"]), "force_dry": CFG["force_dry"],
+            "printers": printers(), "tree": tree_payload(lib, infos), "folders": library.folders_view(lib),
+            "requests": requests_payload(), "auth": auth_list()}
 
 
 def bundle_dirs(rec: dict) -> list[Path]:
@@ -1171,9 +1303,11 @@ def chapter_info(d, full: bool = False, lib: dict | None = None, rel: str | None
         proj = (lib or {}).get("projects", {}).get(rec["project"], {})
         src = {"site": "склейка", "url": None, "title": rec.get("title") or name}
         thumb_dir = first
+        thumb_pages = list_pages(first, include_excluded=True) if first.is_dir() else []
     else:
         name = d.name
-        npages = len(list_pages(d, include_excluded=True))
+        thumb_pages = list_pages(d, include_excluded=True)
+        npages = len(thumb_pages)
         src = _read_json(d / ".source.json")
         thumb_dir = d
     out = CFG["out"] / (rel or name)
@@ -1186,7 +1320,7 @@ def chapter_info(d, full: bool = False, lib: dict | None = None, rel: str | None
     info = {"name": name, "kind": "bundle" if is_bundle else "chapter", "pages": npages, "built": bool(man),
             "status": "printed" if prints else "built" if man else "downloaded",
             "source": {"site": site, "url": (src or {}).get("url"), "title": (src or {}).get("title") or ""},
-            "thumb": "/thumb/" + quote(thumb_dir.name) + ".jpg", "prints": prints}
+            "thumb": _thumb_url(thumb_dir.name, thumb_pages), "prints": prints}
     if is_bundle:
         span = bundle_span(lib, rec)
         info["bundle"] = {"chapters": rec["chapters"], "project": rec["project"], "project_title": span["project_title"] or proj.get("title"),
@@ -2487,9 +2621,9 @@ def _cv_decorate(tr: list) -> None:
                 v["cover_src"] = meta.get("vol:" + v["id"]) or {"src": "?"}
 
 
-def tree_payload(lib: dict) -> list:
+def tree_payload(lib: dict, infos: dict | None = None) -> list:
     library._OUT_FOR_POSTERS[:] = [CFG["out"]]
-    cache = {}
+    infos = infos if infos is not None else {}
     try:
         pm = printed.status_map(lib, CFG["out"])
     except Exception:  # noqa: BLE001 — статус печати не должен ломать дерево
@@ -2497,12 +2631,14 @@ def tree_payload(lib: dict) -> list:
         pm = {}
 
     def info(name):
-        if name in lib["bundles"]:
-            d = lib["bundles"][name]
-        else:
-            d = CFG["input"] / name
-        ci = chapter_info(d, lib=lib)
-        cache[name] = ci
+        ci = infos.get(name)
+        if ci is None:
+            if name in lib["bundles"]:
+                d = lib["bundles"][name]
+            else:
+                d = CFG["input"] / name
+            ci = chapter_info(d, lib=lib)
+            infos[name] = ci
         d = {k: ci.get(k) for k in ("pages", "built", "status", "sheets", "thumb", "source", "kind")}
         d["reading_flag"] = ci.get("reading_flag") or (ci.get("draft") or {}).get("reading_flag")
         d["printed"] = pm.get(name)
@@ -4872,6 +5008,29 @@ class H(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
+    def _send_thumb(self, path: Path):
+        """Долгий кеш: версия уже в URL (?v=), плюс ETag и Last-Modified на сам файл."""
+        from email.utils import formatdate
+        st = path.stat()
+        etag = f'W/"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        inm = self.headers.get("If-None-Match")
+        if inm and etag in {part.strip() for part in inm.split(",")}:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "public, max-age=604800")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public, max-age=604800")
+        self.send_header("ETag", etag)
+        self.send_header("Last-Modified", formatdate(st.st_mtime, usegmt=True))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
@@ -4888,12 +5047,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/printers":
                 return self._json({"ok": True, "printers": printers()})
             if path == "/api/chapters":
-                lib = lib_now()
-                return self._json({"input": str(CFG["input"]), "out": str(CFG["out"]), "force_dry": CFG["force_dry"],
-                                   "printers": printers(), "tree": tree_payload(lib), "folders": library.folders_view(lib),
-                                   "requests": requests_payload(), "auth": auth_list(),
-                                   "chapters": [chapter_info(d) for d in list_chapters(CFG["input"])
-                                                if not lib["chapters"].get(d.name, {}).get("hidden")]})
+                return self._json(chapters_payload())
             if path.startswith("/api/chapter/"):
                 return self._json(chapter_info(find_item(path.rsplit("/", 1)[-1]), full=True))
             if path == "/api/parse":
@@ -4925,11 +5079,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"requests": requests_payload(),
                                    "webhook_configured": bool(site_requests.load_config().get("bot_webhook_url"))})
             if path == "/api/library/rev":
-                lib = lib_now()  # заодно сверка с downloads (перепривязка докачанных глав)
-                st = [library.lib_path(CFG["out"])]
-                st += [CFG["out"] / n / "manifest.json" for n in list(lib["chapters"]) + list(lib["bundles"])]
-                rev = sum(int(p.stat().st_mtime_ns // 1000000) for p in st if p.is_file()) + len(lib["chapters"])
-                return self._json({"rev": str(rev)})
+                rev = library.cheap_rev(CFG["input"], CFG["out"])
+                schedule_library_sync(rev)
+                return self._json({"rev": rev})
             if path == "/api/trash":
                 return self._json({"ok": True, "items": trash.list_trash(CFG["out"]), "root": str(trash.trash_root(CFG["out"]))})
             if path == "/api/print/settings":
@@ -5009,7 +5161,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(job) if job else self._json({"error": "нет задачи"}, 404)
             if path.startswith("/thumb/") and path.endswith(".jpg"):
                 t = thumb_path(find_chapter(path[len("/thumb/"):-4]))
-                return self._send(200, t.read_bytes(), "image/jpeg", cache=True) if t else self._json({}, 404)
+                return self._send_thumb(t) if t else self._json({}, 404)
             if path == "/api/pages/deleted":
                 try:
                     from urllib.parse import parse_qs as _pq

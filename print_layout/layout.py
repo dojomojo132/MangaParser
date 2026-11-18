@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import stat
+import threading
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -39,10 +42,116 @@ def natural_key(s: str):
 EXCLUDED_FILE = ".excluded.json"  # в папке главы: {"files": [имена картинок]} — страницы, исключённые из сборки
 
 
+_PAGE_LOCK = threading.Lock()
+_PAGE_CACHE: dict[str, tuple] = {}  # abs path -> (mtime_ns, size, tuple[Path])
+_PIPE_CACHE: dict = {}
+_PIPE_BROKEN = False
+
+
+def clear_page_cache() -> None:
+    global _PIPE_BROKEN
+    with _PAGE_LOCK:
+        _PAGE_CACHE.clear()
+    _PIPE_CACHE.clear()
+    _PIPE_BROKEN = False
+
+
+def _dir_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
+def _dir_sig(path: Path, fresh: bool = False):
+    from .fscache import cached_stat, invalidate
+    path = Path(path)
+    if fresh:
+        invalidate(path)
+    st = cached_stat(path)
+    if st is None or not stat.S_ISDIR(st.st_mode):
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def cached_pages(chapter_dir: Path) -> list[Path] | None:
+    """Картинки из памяти, если mtime папки тот же. None — записи нет (папка не читалась или изменилась)."""
+    chapter_dir = Path(chapter_dir)
+    sig = _dir_sig(chapter_dir)
+    if sig is None:
+        return None
+    with _PAGE_LOCK:
+        hit = _PAGE_CACHE.get(_dir_key(chapter_dir))
+    if hit and (hit[0], hit[1]) == sig:
+        return list(hit[2])
+    return None
+
+
+def _scan_pages(chapter_dir: Path) -> list[Path]:
+    """Имена картинок через scandir (DirEntry.is_file, без отдельного stat на каждый файл). Кеш по mtime папки."""
+    chapter_dir = Path(chapter_dir)
+    sig = _dir_sig(chapter_dir)
+    if sig is None:
+        return []
+    key = _dir_key(chapter_dir)
+    with _PAGE_LOCK:
+        hit = _PAGE_CACHE.get(key)
+        if hit and (hit[0], hit[1]) == sig:
+            return list(hit[2])
+    files: list[Path] = []
+    try:
+        with os.scandir(chapter_dir) as it:
+            for entry in it:
+                try:
+                    if not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                if os.path.splitext(entry.name)[1].lower() in IMAGE_EXT:
+                    files.append(chapter_dir / entry.name)
+    except OSError:
+        return []
+    files.sort(key=lambda p: natural_key(p.name))
+    tup = tuple(files)
+    if _dir_sig(chapter_dir, fresh=True) == sig:
+        with _PAGE_LOCK:
+            if len(_PAGE_CACHE) > 20000:
+                _PAGE_CACHE.clear()
+            _PAGE_CACHE[key] = (sig[0], sig[1], tup)
+    return list(tup)
+
+
+def pipeline_enabled() -> bool | None:
+    """Конвейер включён? None — модуль не загрузился. Успешный ответ кешируется по mtime config.json."""
+    global _PIPE_BROKEN
+    if _PIPE_BROKEN:
+        return None
+    try:
+        from . import pipeline
+    except Exception:
+        # битый импорт не кэширует модуль: не компилировать его заново на каждой главе
+        _PIPE_BROKEN = True
+        return None
+    try:
+        try:
+            st = pipeline.CFG_PATH.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        hit = _PIPE_CACHE.get("hit")
+        if hit and hit[0] == sig:
+            return hit[1]
+        on = bool(pipeline.is_active())
+    except Exception:
+        return None
+    _PIPE_CACHE["hit"] = (sig, on)
+    return on
+
+
 def excluded_names(chapter_dir: Path) -> set[str]:
     """Имена исключённых страниц главы (файлы не удаляются, просто не идут в сборку)."""
     try:
-        v = json.loads((upscale.orig_dir(chapter_dir) / EXCLUDED_FILE).read_text(encoding="utf-8"))
+        from .fscache import read_json
+        v = read_json(upscale.orig_dir(chapter_dir) / EXCLUDED_FILE)
+        if not isinstance(v, dict):
+            return set()
         return {str(x) for x in (v.get("files") or [])}
     except Exception:
         return set()
@@ -61,16 +170,13 @@ def set_excluded(chapter_dir: Path, names) -> None:
 
 def list_pages(chapter_dir: Path, include_excluded: bool = False) -> list[Path]:
     """Страницы главы по порядку. По умолчанию без исключённых (.excluded.json) — так собирают все режимы."""
-    files = [p for p in Path(chapter_dir).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXT]
-    files = sorted(files, key=lambda p: natural_key(p.name))
+    files = _scan_pages(Path(chapter_dir))
     if upscale.UP_ROOT:  # старый апскейл подменяет файлы только когда конвейер выключен
-        try:
-            from .pipeline import is_active
-            use_old = not is_active()
-        except Exception:
-            use_old = True
-        if use_old:
-            files = upscale.substitute(chapter_dir, files)
+        pipe = pipeline_enabled()
+        if pipe is not True:
+            # False — конвейер выключен. None — не прочитался: подмена как раньше после сбоя импорта,
+            # но без повторного import на каждую главу.
+            files = upscale.substitute(chapter_dir, files, pipe_on=False)
     if include_excluded:
         return files
     ex = excluded_names(chapter_dir)
@@ -119,9 +225,22 @@ def contact_sheet(previews: list[Path], out: Path, title: str, width: int = 1600
 
 def list_chapters(root: Path) -> list[Path]:
     root = Path(root)
-    if not root.is_dir():
+    try:
+        if not root.is_dir():
+            return []
+    except OSError:
         return []
-    dirs = [d for d in root.iterdir() if d.is_dir() and list_pages(d, include_excluded=True)]
+    dirs = []
+    try:
+        with os.scandir(root) as it:
+            for entry in it:
+                try:
+                    if entry.is_dir() and _scan_pages(root / entry.name):
+                        dirs.append(root / entry.name)
+                except OSError:
+                    continue
+    except OSError:
+        return []
     return sorted(dirs, key=lambda d: natural_key(d.name))
 
 
