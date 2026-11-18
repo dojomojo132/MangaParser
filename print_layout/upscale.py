@@ -420,14 +420,21 @@ def put_page_entries(chapter: str, name: str, entries: dict) -> None:
             _write_state(chapter, st)
 
 
-def substitute(chapter_dir, files: list) -> list:
-    """layout.list_pages: заменить оригиналы обработанными копиями (если есть и исходник не менялся)."""
-    try:
-        from .pipeline import is_active as _pipe_on
-        if _pipe_on():  # t449: не подставлять старые up15/up2f в новый конвейер
-            return files
-    except Exception:
-        pass
+def substitute(chapter_dir, files: list, pipe_on=None) -> list:
+    """layout.list_pages: заменить оригиналы обработанными копиями (если есть и исходник не менялся).
+
+    pipe_on=True — конвейер уже включён, подмены нет. False — вызывающий уже знает, что конвейер
+    выключен, и config.json второй раз не читается. None — проверить здесь.
+    """
+    if pipe_on is True:
+        return files
+    if pipe_on is None:
+        try:
+            from .pipeline import is_active as _pipe_on
+            if _pipe_on():  # t449: не подставлять старые up15/up2f в новый конвейер
+                return files
+        except Exception:
+            pass
     r = root()
     if r is None or not files:
         return files
