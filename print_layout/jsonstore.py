@@ -23,7 +23,7 @@ def _read_text(path: Path) -> str:
             return text
     except ImportError:
         pass
-    return Path(path).read_text(encoding="utf-8")
+    return Path(path).read_text(encoding="utf-8-sig")
 
 
 def _invalidate(path: Path) -> None:

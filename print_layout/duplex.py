@@ -61,10 +61,22 @@ def save_settings(upd: dict) -> dict:
         cur["mono"] = bool(upd["mono"])
     if "descreen" in upd:
         cur["descreen"] = bool(upd["descreen"])
+    if "printer" in upd:
+        # id из списка панели. Пусто — забыть выбор. Остальные ключи print.* не трогаем.
+        v = str(upd.get("printer") or "").strip()
+        if v:
+            cur["printer"] = v[:120]
+        else:
+            cur.pop("printer", None)
     cfg["print"] = cur
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(p)
+    try:
+        from .fscache import invalidate
+        invalidate(p)
+    except Exception:  # noqa: BLE001
+        pass
     return cur
 
 def effective_settings(printer: str | None = None) -> dict:

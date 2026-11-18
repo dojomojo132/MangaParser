@@ -300,6 +300,73 @@ def cache_incomplete_check(api, inp: Path, out: Path):
         shutil.rmtree(cache_dir, ignore_errors=True)
 
 
+_PRINTER_BAK = None
+
+
+def _arm_dry_printer():
+    """Запросы smoke не шлют printer. Берётся сохранённый print.printer.
+
+    Если в config его нет — записываем id на время прогона и возвращаем файл как был.
+    Без win32 (Linux) сухой план не открывает драйвер. Живой config на диске ПК
+    этот прогон не меняет: правится только копия рядом с кодом, потом она возвращается.
+    """
+    global _PRINTER_BAK
+    import print_layout.printing as printing
+    from print_layout import duplex, site_requests
+    real_list, real_ps = printing.list_printers, printing.print_sheets
+
+    def list_printers():
+        try:
+            xs = real_list()
+        except Exception:  # noqa: BLE001
+            xs = []
+        if xs:
+            return xs
+        return [{"id": "smoke-printer", "label": "Smoke", "name": "Smoke Printer",
+                 "available": True, "default": True}]
+
+    def print_sheets(pngs, printer=None, dry_run=True, **k):
+        try:
+            return real_ps(pngs, printer=printer, dry_run=dry_run, **k)
+        except ImportError:
+            if not dry_run:
+                raise
+            return {"printer": printer or "Smoke Printer", "dry_run": True, "sent": False,
+                    "command": "GDI: dry-stub", "sheets": len(list(pngs or [])),
+                    "rotate180": bool(k.get("rotate180"))}
+
+    printing.list_printers = list_printers
+    printing.print_sheets = print_sheets
+    cfg = site_requests.CONFIG
+    had = cfg.read_bytes() if cfg.is_file() else None
+    _PRINTER_BAK = (cfg, had, real_list, real_ps)
+    if not (duplex.settings().get("printer")):
+        xs = printing.list_printers()
+        if xs:
+            duplex.save_settings({"printer": xs[0]["id"]})
+
+
+def _restore_dry_printer():
+    global _PRINTER_BAK
+    if not _PRINTER_BAK:
+        return
+    cfg, had, real_list, real_ps = _PRINTER_BAK
+    _PRINTER_BAK = None
+    import print_layout.printing as printing
+    printing.list_printers = real_list
+    printing.print_sheets = real_ps
+    if had is None:
+        if cfg.is_file():
+            cfg.unlink()
+    else:
+        cfg.write_bytes(had)
+    try:
+        from print_layout.fscache import invalidate
+        invalidate(cfg)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def run(tmp: Path):
     inp, out, names = setup(tmp)
     from print_layout import library
@@ -311,6 +378,7 @@ def run(tmp: Path):
     path_state = _use_legacy_build_path()
     server, api = start_server(inp, out, tmp)
     ok(server.CFG["force_dry"] is True and Path(server.CFG["out"]) == out, f"сервер на копии: {api.base} (dry)")
+    _arm_dry_printer()
     cache_incomplete_check(api, inp, out)
     a, b = names
     base = {"marks": "through", "margin_mm": 8, "spreads_alone": False, "page_numbers": True, "side_marks": True,
@@ -3106,6 +3174,7 @@ def main():
         traceback.print_exc()
         FAILS.append("исключение в тесте")
     finally:
+        _restore_dry_printer()
         _restore_build_path()
     if "--live" in sys.argv:
         live()

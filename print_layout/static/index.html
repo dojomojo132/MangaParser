@@ -1166,7 +1166,9 @@ async function loadList(){
 function selPrinter(){const s=$("printer");return s?s.value:"";}
 function fillPrinters(list){const sel=$('printer');if(!sel)return;const cur=sel.value;
   sel.innerHTML=(list||[]).map(p=>`<option value="${esc(p.id)}" ${p.available?'':'disabled'}>${esc(p.label)}${p.default?' ★ по умолчанию':''}${p.available?'':' — недоступен'}</option>`).join('')||'<option value="" disabled>Нет принтеров</option>';
+  const saved=D&&D.saved_printer;
   if(cur&&[...sel.options].some(o=>o.value===cur))sel.value=cur;
+  else if(saved&&[...sel.options].some(o=>o.value===saved))sel.value=saved;
   else{const d=(list||[]).find(p=>p.default&&p.available)||(list||[]).find(p=>p.id==='mp220'&&p.available)||(list||[]).find(p=>p.available);if(d)sel.value=d.id}
 }
 async function reloadPrinters(){try{const r=await api('/api/printers');D.printers=r.printers||[];fillPrinters(D.printers);toast('Список принтеров обновлён ('+D.printers.length+')')}catch(e){toast(e.message,true)}}
@@ -2832,7 +2834,7 @@ $('legacyRebuild').onclick=()=>{if(confirm('Собрать главу в нов�
 $('cpages').onclick=e=>{const b=e.target.closest('button');if(!b)return;coverPage=+b.dataset.p;renderCover();scheduleRebuild()};
 $('order').onclick=e=>{const b=e.target.closest('button');if(!b)return;setOrder(b.dataset.v);scheduleRebuild()};
 ['marks','psize','margin','spreads','pnums','sides'].forEach(id=>$(id).addEventListener('change',scheduleRebuild));
-$('printer').onchange=async()=>{summary();await loadPS();boSyncUi()};
+$('printer').onchange=async()=>{summary();try{const r=await api('/api/print/settings',{printer:selPrinter()});if(D)D.saved_printer=(r.settings&&r.settings.printer)||selPrinter()||null}catch(e){toast(e.message,true)}await loadPS();boSyncUi()};
 if($('prBo'))$('prBo').onchange=()=>boSave($('prBo').value);
 if($('prBoRev'))$('prBoRev').onchange=()=>boSave($('prBoRev').checked?'reverse':'forward');
 /* ---------- черновик: одна сторона, сшивка по центру ---------- */
