@@ -8,6 +8,8 @@
   2. поднимает второй экземпляр server.py в этом процессе на свободном порту: input/out/state — во %TEMP%,
      force_dry=True, без планировщика; print_sheets обёрнут: при dry_run=False — исключение (печать невозможна);
   3. копирует 2 небольшие главы одного проекта (по 4 стр.) и гоняет: /api/build (авто/ltr/черновик), /api/merge,
+     сборки идут старым путём (пресет живого config не включается: у копий нет обработанного кеша);
+     отдельно: при включённом пресете и пустом кеше /api/build отдаёт CacheIncomplete;
      /api/chapter, /api/chapters, /api/busy, /api/print (dry, off и manual), /api/print/flip (dry),
      /api/print/schedule (+ exec_print напрямую, dry);
   4. --live: только чтение у рабочей панели 127.0.0.1:43125 (GET /api/busy, /api/chapters) — ничего не пишет.
@@ -128,7 +130,8 @@ def static_checks():
        "server: force пересобирает раскладку заданием layout, старое — в корзину")
     lay = html[html.index('id="layoutSec"'):html.index('id="bcSec"')]
     ok('id="rebuilding"' in lay and 'id="layForce"' in lay and "Пересобрать раскладку" in lay
-       and "opt.force===true" in html and "descreen, апскейл, кривая" in html
+       and "opt.force===true" in html and "сглаживание, апскейл, кривая" in html
+       and "Нет обработанного кеша" in html and "в корзину" in lay
        and "Нельзя пересобрать" in html and "t.type==='layout'" in html,
        "UI: кнопка «Пересобрать раскладку» в блоке «Раскладка», force и корзина")
 
@@ -216,13 +219,99 @@ def start_server(inp, out, tmp):
     return server, api
 
 
+_BUILD_PATH = None
+
+
+def _use_legacy_build_path():
+    """Сборки smoke не требуют обработанного кеша: пресет живого config.json не включаем.
+
+    config.json не пишем. is_active подменяется только в этом процессе.
+    """
+    global _BUILD_PATH
+    from print_layout import layout as layout_mod
+    from print_layout import pipeline
+    state = {"active": pipeline.is_active, "preset": pipeline.active_preset}
+    pipeline.is_active = lambda cfg=None: False
+    layout_mod._PIPE_CACHE.clear()
+    _BUILD_PATH = state
+    return state
+
+
+def _restore_build_path(state=None):
+    global _BUILD_PATH
+    state = _BUILD_PATH if state is None else state
+    _BUILD_PATH = None
+    if not state:
+        return
+    from print_layout import layout as layout_mod
+    from print_layout import pipeline
+    pipeline.is_active = state["active"]
+    pipeline.active_preset = state["preset"]
+    layout_mod._PIPE_CACHE.clear()
+
+
+def cache_incomplete_check(api, inp: Path, out: Path):
+    """Обычный A4 при включённом пресете и пустом кеше останавливается, манифест не пишется.
+
+    Кеш — временная папка, не живой downloads_up и не диск F. Страницы — фикстура, без GPU и сети.
+    """
+    print("== сборка без кеша")
+    import os
+    from PIL import Image
+    from print_layout import layout as layout_mod
+    from print_layout import pipeline
+    gap = inp / "smoke-cachegap"
+    gap.mkdir(exist_ok=True)
+    Image.new("RGB", (48, 64), (20, 20, 20)).save(gap / "001.png")
+    Image.new("RGB", (48, 64), (220, 220, 220)).save(gap / "002.png")
+    held_active, held_preset = pipeline.is_active, pipeline.active_preset
+    old_cache = os.environ.get("MANGAPARSER_PIPELINE_CACHE")
+    cache_dir = Path(tempfile.mkdtemp(prefix="mp_cachegap_"))
+    os.environ["MANGAPARSER_PIPELINE_CACHE"] = str(cache_dir)
+    pipeline.is_active = lambda cfg=None: True
+    pipeline.active_preset = lambda cfg=None: "samsung-laser"
+    layout_mod._PIPE_CACHE.clear()
+    man = out / "smoke-cachegap" / "manifest.json"
+    try:
+        st, r = api.req("/api/build", {
+            "chapter": "smoke-cachegap", "marks": "through", "margin_mm": 8,
+            "spreads_alone": False, "page_numbers": True, "side_marks": True,
+            "cover": "none", "reading": "ltr", "rtl": False,
+            "size": "max_a4", "imposition": "normal",
+        })
+        j = api.job(r["job"]) if st == 200 and isinstance(r, dict) and r.get("job") else {"result": r, "state": "http"}
+        res = j.get("result") or {}
+        msg = str(res.get("message") or res.get("error") or "")
+        ok(j.get("state") == "done" and res.get("ok") is False
+           and "CacheIncomplete" in msg and "нет обработанного кеша" in msg and "Обработать" in msg
+           and "001.png" in msg and not man.exists(),
+           f"сборка без кеша: CacheIncomplete ({msg[:220]})")
+    except Exception as e:
+        traceback.print_exc()
+        ok(False, f"сборка без кеша: исключение {type(e).__name__}: {e}")
+    finally:
+        pipeline.is_active = held_active
+        pipeline.active_preset = held_preset
+        layout_mod._PIPE_CACHE.clear()
+        if old_cache is None:
+            os.environ.pop("MANGAPARSER_PIPELINE_CACHE", None)
+        else:
+            os.environ["MANGAPARSER_PIPELINE_CACHE"] = old_cache
+        shutil.rmtree(cache_dir, ignore_errors=True)
+
+
 def run(tmp: Path):
     inp, out, names = setup(tmp)
     from print_layout import library
     for n in names:
         library.register(inp / n, out)
+    # Живой config может держать пресет. Копии страниц без кеша тогда останавливаются
+    # CacheIncomplete — это защита, её здесь не проверяем и не ослабляем. Исторические
+    # сборки идут старым путём, где кеш не нужен.
+    path_state = _use_legacy_build_path()
     server, api = start_server(inp, out, tmp)
     ok(server.CFG["force_dry"] is True and Path(server.CFG["out"]) == out, f"сервер на копии: {api.base} (dry)")
+    cache_incomplete_check(api, inp, out)
     a, b = names
     base = {"marks": "through", "margin_mm": 8, "spreads_alone": False, "page_numbers": True, "side_marks": True,
             "cover": "none", "cover_style": "classic", "cover_page": None}  # t281: по умолчанию без титульной
@@ -958,6 +1047,7 @@ def run(tmp: Path):
     queue_clear_checks(api, server, a)
     sent = [p for p in out.rglob("prints.json")]
     ok(not sent, "prints.json не появился (ничего не отправлено)")
+    _restore_build_path(path_state)
 
 
 def outer_labels_checks(tmp: Path):
@@ -3015,6 +3105,8 @@ def main():
     except Exception:
         traceback.print_exc()
         FAILS.append("исключение в тесте")
+    finally:
+        _restore_build_path()
     if "--live" in sys.argv:
         live()
     print("\nИТОГ:", "всё ок" if not FAILS else f"ошибок {len(FAILS)}: " + "; ".join(FAILS))

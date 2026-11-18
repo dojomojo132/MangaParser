@@ -1030,7 +1030,8 @@ def process_source(
             say(f"  {src.name}: из кеша обработки ({len(out)} стр.)")
             return out
         if cache_only:
-            # Сборка не запускает descreen/4×/кривую. Нет кеша — лист из исходника.
+            # Сборка не запускает descreen/4×/кривую. Нет кеша — помечаем пропуск.
+            # В пару такой файл не кладётся: plan_a4_sheets останавливает сборку.
             say(f"  {src.name}: нет кеша обработки, шаг пропускаю")
             return [{
                 "src": str(src),
@@ -2100,7 +2101,8 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
         if log:
             log(msg)
 
-    # Сборка не считает страницы. Готовое берётся из кеша; нет кеша — исходник.
+    # Сборка не считает страницы. Готовое берётся из кеша.
+    # Нет кеша — запись с пропуском; обычный A4 (plan_a4_sheets) на этом останавливается.
     # Descreen / 4× / кривая запускаются только кнопкой «Обработать».
     recs = process_files(src_pages, chapter=name, log=_log, progress=progress, cache_only=True)
     rtl = bool(getattr(opts, "rtl", False))
@@ -2266,9 +2268,9 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
     # merge PDFs of sheets into one (simple concatenate of 1-bit writers: rebuild via pypdf if available, else keep first+append bytes is invalid)
     # Use img2? We'll write a wrapper that copies page objects... Simpler: ghostscript not required.
     # Implement a very small merger: each sheet pdf is one page; parse? 
-    # Easier: render_sheet_pages already wrote each. For chapter PDF, call write_images_pdf by re-encoding from sheet PNGs.
-    from .pdf import encode_gray1, encode_gray8, write_images_pdf
-    import numpy as np
+    # Easier: render_sheet_pages already wrote each. For chapter PDF, call write_pdf by re-encoding from sheet PNGs.
+    # encode_gray1, encode_gray8 и np уже импортированы на модуле.
+    # Повторный import здесь сделал бы их локальными на всю функцию и затенил глобальные.
     from PIL import Image as _Im
     merged = []
     for sm, grp in zip(sheets_meta, groups):
@@ -2288,7 +2290,7 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
                             "bpc": 8, "cs": "DeviceGray", "x_px": 0, "y_px": 0, "dpi": 600}])
         sm.pop("_pdf", None)
     pdf = out / f"{name}_A4.pdf"
-    write_images_pdf(pdf, merged)
+    write_pdf(pdf, merged)
     g = geometry(600)
     contact = contact_sheet(preview_paths, out / f"{name}_contact.jpg",
                             f"{name} · {len(new_pages)} стр. · {len(groups)} лист. A4 · pipeline {ch_preset}")

@@ -2328,7 +2328,8 @@ def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress, 
 
     force=True — не брать готовую сборку этого ключа. Старая уезжает в корзину.
     При активном пресете конвейера сбрасывается только кеш листов (раскладка, дизер, PDF).
-    Страницы (descreen, апскейл, кривая) из кеша; нет кеша — исходник. Считает их кнопка «Обработать».
+    Страницы (сглаживание, апскейл, кривая) из кеша. Нет кеша — обычная сборка A4 останавливается.
+    Считает их кнопка «Обработать».
     """
     import shutil
     base = CFG["out"] / "_cache" / nm
@@ -2348,7 +2349,7 @@ def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress, 
                 from . import pipeline as _pipe
                 if _pipe.is_active():
                     _pipe.drop_sheet_cache(nm, CFG["out"])
-                    log("[layout] кеш листов конвейера сброшен; готовые страницы из кеша, необработанные остаются исходниками")
+                    log("[layout] кеш листов конвейера сброшен; страницы из кеша обработки, без кеша сборка остановится")
             except Exception as e:  # noqa: BLE001
                 log(f"[layout] не удалось сбросить кеш листов: {e}")
         if base.is_dir():  # остатки прерванных сборок
@@ -5094,8 +5095,8 @@ def pipeline_api(body: dict | None = None) -> dict:
             return proc_status(names)
         return proc_start(names, bool(body.get("from_scratch")), bool(body.get("confirm")))
     if op == "selftest":
-        from .layout import list_pages, _maybe_descreen, Options
-        from . import upscale, descreen
+        from .layout import _maybe_descreen
+        from . import descreen
         out = {"ok": True, "checks": []}
         def chk(name, ok, **info):
             out["checks"].append({"test": name, "ok": bool(ok), **info})
@@ -5128,7 +5129,7 @@ def pipeline_api(body: dict | None = None) -> dict:
         if not chapter:
             raise ValueError("нужна chapter")
         d = find_chapter(chapter) if not isinstance(chapter, Path) else Path(chapter)
-        from .layout import list_pages, IMAGE_EXT
+        from .layout import IMAGE_EXT
         names = body.get("pages") or body.get("files") or []
         allp = list_pages(d, include_excluded=True)
         if names:
@@ -6470,7 +6471,6 @@ class MobileH(H):
 
 def start_mobile_server(port: int = MOBILE_PORT):
     """Фоновый companion 0.0.0.0:port — общий процесс/очередь с основной панелью."""
-    import threading
     mobile_auth.ensure_pin(mobile_auth.pin_path(CFG.get("state") or CFG["out"].parent))
 
     class DualStack(ThreadingHTTPServer):
