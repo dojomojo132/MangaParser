@@ -347,7 +347,6 @@ def _edge_median(im: Image.Image, spine_on_left: bool, cols: int = 3):
 
 
 def _draw_hatch(d, w, h, fg, lw, period):
-    import math
     step = max(lw + 1, int(round(period * math.sqrt(2))))
     for c in range(-h - step, w + h + step, step):
         d.line([(c, 0), (c - h, h)], fill=fg, width=lw)

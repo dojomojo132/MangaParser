@@ -35,7 +35,9 @@ CONTENT_COLS = 0.003      # столбец - контент, если тёмны
 DEFAULTS = {"on": True, "inner_pad_mm": INNER_PAD_MM, "max_squeeze": MAX_SQUEEZE,
             "spine_white_max_mm": SPINE_WHITE_MAX_MM}
 
-_DARK_LUT = [255 if v < CONTENT_DARK else 0 for v in range(256)]
+# 0 .. CONTENT_DARK-1 → 255, дальше 0. Без переменной цикла: в Python 3.12+ она
+# попадает в область модуля и затеняет локальное имя v в settings().
+_DARK_LUT = [255] * CONTENT_DARK + [0] * (256 - CONTENT_DARK)
 
 
 def settings(raw=None) -> dict:
