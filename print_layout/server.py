@@ -206,6 +206,17 @@ def schedule_restart() -> dict:
     return {"ok": True, "message": "Панель перезапускается. Страница обновится сама.", "log": str(out_log)}
 
 
+def _progress_job(j, qjobs) -> bool:
+    """Идущие задания и итог остановленной домашней обработки, пока это текущее задание главы."""
+    if j.get("id") in qjobs:
+        return False
+    if j.get("state") == "running":
+        return True
+    res = j.get("result")
+    return (j.get("kind") == "process" and j.get("id") in set(PROCESS_JOBS.values())
+            and isinstance(res, dict) and res.get("stopped"))
+
+
 def progress_payload() -> dict:
     """Панель хода: задания очереди и фоновые работы (сборка, раскладка, …) со своим прогрессом."""
     q = queue()
@@ -216,10 +227,10 @@ def progress_payload() -> dict:
             qjobs.add(t.get("job"))
             qt.append({k: v.get(k) for k in ("id", "kind", "title", "state", "state_label", "progress", "position",
                                              "not_before", "stopping")})
-    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "threads", "title", "lane", "resources", "stages", "paused")} |
+    jobs = [{k: j.get(k) for k in ("id", "kind", "stage", "done", "total", "ch_i", "ch_n", "ch_label", "threads", "title", "lane", "resources", "stages", "paused", "result")} |
             {"running_s": round(time.time() - j.get("started", time.time())),
              "position": proc_position(j)}
-            for j in list(JOBS.values()) if j.get("state") == "running" and j.get("id") not in qjobs]
+            for j in list(JOBS.values()) if _progress_job(j, qjobs)]
     return {"ok": True, "tasks": qt, "jobs": jobs}
 
 
@@ -4584,6 +4595,10 @@ def proc_status(names: list) -> dict:
                 st["error"] = res.get("message") or res.get("error")
                 st["offer_local"] = bool(res.get("offer_local"))
                 st["job_id"] = jid
+            elif isinstance(res, dict) and res.get("stopped"):
+                st["stopped"] = True
+                st["message"] = res.get("message") or ""
+                st["job_id"] = jid
         items[n] = st
     return {"ok": True, "active_preset": pipeline.active_preset(), "items": items}
 
@@ -4688,7 +4703,7 @@ def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -
     total = sum(len(p[2]) for p in plan)
     jid, job = new_job("process")
     job["backend"] = pipeline.backend_name()
-    from .pipe_fast import RunControl
+    from .pipe_fast import PipeStopped, RunControl, stopped_summary
     ctrl = RunControl(lambda: bool(job.get("cancel")), lambda: bool(job.get("pause")))
     PROC_CTRL[jid] = ctrl
     job.update(title=process_heading([nm for _n, nm, _f in plan]), from_scratch=bool(from_scratch),
@@ -4700,6 +4715,7 @@ def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -
         t0 = time.time()
         log = lambda *x: job["log"].append(" ".join(map(str, x)))  # noqa: E731
         res = {"ok": True, "pages": 0, "from_cache": 0, "computed": 0, "items": [], "from_scratch": bool(from_scratch)}
+        written: list = []
         base = 0
         try:
             for i, (n, nm, files) in enumerate(plan, 1):
@@ -4714,12 +4730,22 @@ def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -
                         cancelled=lambda: bool(job.get("cancel")), skip_legacy=True, control=ctrl,
                     )
                 except RuntimeError as e:
+                    if isinstance(e, PipeStopped):
+                        written.extend(e.records)
+                        part = stopped_summary(
+                            written, base + e.done, total,
+                            seconds=round(time.time() - t0, 1), from_scratch=bool(from_scratch),
+                        )
+                        res.update(part)
+                        log(part["message"])
+                        return res
                     if "отменено" not in str(e):
                         raise
                     res["stopped"] = True
                     res["seconds"] = round(time.time() - t0, 1)
                     log("остановка: готовые страницы в кеше")
                     return res
+                written.extend(recs)
                 hits = sum(1 for r in recs if (r.get("cache") or {}).get("index") == "hit")
                 res["items"].append({"chapter": nm, "records": len(recs), "from_cache": hits})
                 res["pages"] += len(recs)
