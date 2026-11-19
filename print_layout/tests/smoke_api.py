@@ -167,8 +167,47 @@ class Api:
         return {"state": "timeout"}
 
 
+def _synthesize_library() -> None:
+    """Нет скачанных глав (облако, чистая машина) — две главы одного тайтла во временной библиотеке.
+
+    Windows-деплой по-прежнему берёт живые downloads, если они есть. Фикстура только вместо них.
+    """
+    global REAL_IN, REAL_OUT
+    from PIL import Image, ImageDraw
+    root = Path(tempfile.mkdtemp(prefix="mp_fixture_"))
+    din, dout = root / "downloads", root / "print_out" / "a4"
+    dout.mkdir(parents=True)
+    chapters, names = {}, []
+    for ch in ("1", "2"):
+        name = f"synth-title-1-{ch}"
+        d = din / name
+        d.mkdir(parents=True)
+        (d / ".source.json").write_text(json.dumps({
+            "site": "fixture", "series": "Synth Title", "title": "Synth Title",
+            "volume": "1", "chapter": ch, "kind": "chapter",
+            "url": f"http://example.invalid/synth/{ch}",
+        }, ensure_ascii=False), encoding="utf-8")
+        for n in range(1, 9):
+            im = Image.new("RGB", (140, 200), (250, 250, 250))
+            dr = ImageDraw.Draw(im)
+            dr.rectangle([8, 8, 120, 180], fill=(20, 20, 20))
+            dr.rectangle([30, 40, 90, 140], fill=(180, 180, 180))
+            im.save(d / f"{n:03d}.png")
+        chapters[name] = {"project": "synth", "title": f"Глава {ch}", "number": ch}
+        names.append(name)
+    lib = {"projects": {"synth": {"id": "synth", "title": "Synth Title", "volumes": [
+        {"id": "v1", "title": "Том 1", "number": "1"}], "chapters": names}},
+           "chapters": chapters, "bundles": {}}
+    (dout.parent / "library.json").write_text(json.dumps(lib, ensure_ascii=False), encoding="utf-8")
+    REAL_IN, REAL_OUT = din, dout
+
+
 def pick_chapters():
-    lib = json.loads((REAL_OUT.parent / "library.json").read_text(encoding="utf-8"))
+    lib_path = REAL_OUT.parent / "library.json"
+    if not lib_path.is_file():
+        _synthesize_library()
+        lib_path = REAL_OUT.parent / "library.json"
+    lib = json.loads(lib_path.read_text(encoding="utf-8"))
     by = {}
     for n, c in lib.get("chapters", {}).items():
         d = REAL_IN / n
@@ -177,7 +216,8 @@ def pick_chapters():
     for pid, names in sorted(by.items(), key=lambda kv: -len(kv[1])):
         if len(names) >= 2:
             return sorted(names)[:2]
-    raise SystemExit("нет проекта с двумя скачанными главами")
+    _synthesize_library()
+    return pick_chapters()
 
 
 def setup(tmp: Path):
@@ -405,7 +445,9 @@ def run(tmp: Path):
     st, r = api.req("/api/merge", {"chapters": [a, b], **base, "reading": "auto"})
     j = api.job(r["job"]) if st == 200 and r.get("job") else {"result": r}
     bid = (r.get("bundle") or {}).get("id")
-    ok(st == 200 and bid and not (j.get("result") or {}).get("error") and (out / bid / "manifest.json").exists(),
+    # Склейка только заводит запись. Листы собирает раскладка (кнопка так и говорит).
+    # manifest.json в корне выхода появляется после /api/build, не после /api/merge.
+    ok(st == 200 and bid and not (j.get("result") or {}).get("error") and (out / bid).is_dir(),
        f"/api/merge -> {bid}: {(j.get('result') or {}).get('message') or r.get('error') or 'ok'}")
 
     print("== чтение")
@@ -469,8 +511,8 @@ def run(tmp: Path):
         t = next(x for x in server.queue().data["tasks"] if x["id"] == task["id"])
         real_pc = server.printer_check
         from print_layout.printing import find_printer as _fp
-        if not real_pc().get("ok"):  # принтер выключен — exec_print дальше не пошёл бы
-            server.printer_check = lambda: {"ok": True, "printer": (_fp() or "smoke-stub"), "message": "заглушка"}  # t281: dry-run открывает принтер по имени - нужно настоящее имя, но печати нет (dry)
+        # Сухой прогон расписания не должен зависеть от того, что выбранный принтер сейчас offline.
+        server.printer_check = lambda *a, **k: {"ok": True, "printer": (a[0] if a else None) or (_fp() or "smoke-stub"), "message": "заглушка"}
         try:
             res = server.exec_print(dict(t, dry_run=True), log=lambda *x: None)
         finally:
@@ -1369,9 +1411,12 @@ def empty_chapter_checks(api, server, out, a, b, base):
     jb = api.job(r["job"]) if st == 200 and r.get("job") else {"result": r}
     bid2 = (r.get("bundle") or {}).get("id")
     res = jb.get("result") or {}
-    ok(st == 200 and bid2 and not res.get("error") and (out / bid2 / "manifest.json").exists(),
+    ok(st == 200 and bid2 and not res.get("error") and (out / bid2).is_dir(),
        f"/api/merge с пустой главой собрался: {bid2}: {res.get('message') or r.get('error') or 'ok'}")
     if bid2:
+        st, rb = api.req("/api/build", {"chapter": bid2, **base})
+        if rb.get("job"):
+            api.job(rb["job"])
         m2 = json.loads((out / bid2 / "manifest.json").read_text(encoding="utf-8"))
         ok(any("t348-empty" in w for w in m2.get("warnings", [])), "в сборке склейки есть предупреждение о пропущенной главе")
         st, inf = api.req("/api/chapter/" + bid2)
@@ -1947,7 +1992,9 @@ def upscale_checks(api, server, inp, out, tmp, a, b, base):
         st, r = api.req("/api/upscale", {"name": z, "op": "set", "scope": "title", "enabled": False})
         ok(st == 400 and "тайтл" in str(r.get("error")), "тайтл без библиотеки: понятная ошибка")
         api.req("/api/upscale", {"op": "settings", "values": {"exe": r"Z:\no\such\realesrgan.exe"}})
-        st, r = api.req("/api/upscale", {"name": z, "op": "set", "scope": "chapter", "enabled": True})
+        # enabled:true возвращает последний режим. Без движка это «Только доводка» (движок не нужен).
+        # Отказ проверяем явным режимом апскейла.
+        st, r = api.req("/api/upscale", {"name": z, "op": "set", "scope": "chapter", "mode": "up15"})
         ok(st == 400 and "Апскейл" in str(r.get("error") or r), "нет движка: включение отказывает с понятным текстом")
         ok(upscale.substitute(upr / z, [upr / z / "001.jpg"]) == [upr / z / "001.jpg"]
            and upscale.substitute(upr / "up15" / z, [upr / "up15" / z / "001.jpg"]) == [upr / "up15" / z / "001.jpg"],

@@ -60,6 +60,17 @@ def _dir_key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(os.fspath(path)))
 
 
+def drop_page_cache(chapter_dir: Path) -> None:
+    """Забыть список страниц папки.
+
+    Кеш сверяет mtime каталога. Переименование файла внутри папки mtime часто не двигает
+    (одна и та же отсечка времени), и список остаётся старым: после отката деления
+    видны половины, хотя на диске уже оригинал.
+    """
+    with _PAGE_LOCK:
+        _PAGE_CACHE.pop(_dir_key(Path(chapter_dir)), None)
+
+
 def _dir_sig(path: Path, fresh: bool = False):
     from .fscache import cached_stat, invalidate
     path = Path(path)
@@ -804,7 +815,9 @@ def apply_size(opts, log=None):
     for k in ("mark_len_mm", "mark_offset_mm", "caption_mm", "safety_mm", "paper_mm", "page_numbers_pt"):
         if isinstance(ly.get(k), (int, float)):
             setattr(opts, k, float(ly[k]))
-    if isinstance(ly.get("signature_sheets"), (int, float)):
+    # Глобальное значение — только запас, если у сборки своё число листов ещё не задано.
+    # Иначе config.layout.signature_sheets затирает выбор главы (3 листа становились 4).
+    if opts.signature_sheets is None and isinstance(ly.get("signature_sheets"), (int, float)):
         opts.signature_sheets = max(1, min(20, int(ly["signature_sheets"])))
     n = int(getattr(opts, "signature_sheets", None) or 0) or _cfg_signature_sheets()
     opts.creep_ladder_mm = _normalize_creep_ladder(ly.get("creep_ladder_mm") if getattr(opts, "creep_ladder_mm", None) is None else opts.creep_ladder_mm, n)
@@ -1135,7 +1148,7 @@ def _cfg_creep_ladder(n: int | None = None) -> list[float]:
 def _sig_sheet_j(idx: int, opts=None, sheet_label: str | None = None) -> tuple[int, int, int]:
     """Позиция бумажного листа в тетради: (тетрадь, j, sn), j=1 внешний, sn=листов в этой тетради."""
     if sheet_label:
-        m = re.search("тетр\.?\s*(\d+)\s*·\s*лист\s*(\d+)\s*из\s*(\d+)", str(sheet_label))
+        m = re.search(r"тетр\.?\s*(\d+)\s*·\s*лист\s*(\d+)\s*из\s*(\d+)", str(sheet_label))
         if m:
             return int(m.group(1)), int(m.group(2)), int(m.group(3))
     S = 0

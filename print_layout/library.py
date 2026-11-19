@@ -972,6 +972,9 @@ def make_bundle(out_root: Path, chapters: list[str], title: str | None = None, v
         lib["bundles"][bid] = rec
         _ensure_bundle_nums(lib)
         save(out_root, lib)
+        # Настройки печати склейки (отметки 👎, листы в тетради) лежат в папке сборки.
+        # Раскладка сама пишет листы в _cache, папку под настройки нужно завести сразу.
+        (Path(out_root) / bid).mkdir(parents=True, exist_ok=True)
         return rec
 
 
