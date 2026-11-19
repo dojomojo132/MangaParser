@@ -350,6 +350,7 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                     im = P.to_L(im)
                 cache.write_blob("upscale", job["up_hash"], im, overwrite=from_scratch)
                 job["rec"]["cache"]["upscale"] = "miss"
+                job["rec"].setdefault("stage_hash", {})["upscale"] = job["up_hash"]
                 job["rec"]["upscale_path"] = str(cache.blob_path("upscale", job["up_hash"]))
                 job["rec"]["upscale_size"] = list(im.size)
                 job["im"] = im
@@ -440,6 +441,8 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                     halves, ds_meta = P.prepare_halves(
                         im, src_hash, page_preset, split_spreads, say=say, src_name=src.name,
                     )
+                    for _side, him, h_in in halves:
+                        cache.write_blob("descreen", h_in, him, overwrite=from_scratch)
                     mine = {s["id"] for s in P.enabled_stages(page_preset, cfg)}
                     for sid in board.ids:
                         if sid not in mine or sid == "descreen":
@@ -456,6 +459,7 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                             "src": str(src), "src_hash": src_hash, "page_key": pk, "page_id": page_id,
                             "chapter": chapter, "preset": name, "side": side or None, "src_size": [w, h],
                             "in_size": list(him.size), "descreen": ds_meta, "cache": {}, "timings": {},
+                            "stage_hash": {"descreen": h_in},
                             "sheet_dpi": plan["sheet_dpi"], "min_dpi": plan["min_dpi"],
                             "need_upscale": plan["need_up"], "tile": plan["tile"],
                         }
@@ -468,6 +472,7 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                         }
                         if not plan["need_up"]:
                             rec["cache"]["upscale"] = "skip"
+                            rec["stage_hash"]["upscale"] = "skip"
                             rec["upscale_size"] = list(him.size)
                             board.mark(i, "upscale")
                             post_q.put({"kind": "half", "im": him, **common})
@@ -477,6 +482,7 @@ def process_local(files, *, chapter: str, preset: str | None, from_scratch: bool
                             cached = Image.open(blob)
                             cached.load()
                             rec["cache"]["upscale"] = "hit"
+                            rec["stage_hash"]["upscale"] = plan["up_hash"]
                             rec["upscale_path"] = str(blob)
                             rec["upscale_size"] = list(cached.size)
                             say(f"  upscale {page_id} CACHE HIT {cached.size}")

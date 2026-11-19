@@ -601,10 +601,20 @@ def _submit_and_store(client: CloudClient, cache, plans: list[dict], *, cfg: dic
 def run_cloud(files, *, chapter: str, preset: str | None = None, from_scratch: bool = False, log=None,
               live_config: dict | None = None, progress=None, cancelled=None, skip_legacy: bool = False,
               stage: str = "cloud", token=None, http=None, sleep=None, timeout: float | None = None,
-              base: str | None = None) -> list[dict]:
-    """Обработать страницы в облаке и вернуть записи кеша в том же виде, что process_files."""
+              base: str | None = None, from_stage: str | None = None) -> list[dict]:
+    """Обработать страницы в облаке и вернуть записи кеша в том же виде, что process_files.
+
+    Переобработка с середины цепочки идёт по локальному кешу этапов и в облако не отправляется.
+    """
     cfg = pipeline.proc_cfg(live_config)
     cache = pipeline.default_cache()
+    resume = pipeline._resume_stage(from_stage, cfg, preset)
+    if resume:
+        return pipeline.run_resume(
+            files, resume_at=resume, chapter=chapter, preset=preset, log=log, live_config=cfg,
+            progress=progress, cancelled=cancelled, skip_legacy=skip_legacy, stage=stage,
+            cache=cache, cfg=cfg, engine_hook=None,
+        )
     files = [Path(p) for p in files]
     total = len(files)
     memo: dict = {}
@@ -613,7 +623,28 @@ def run_cloud(files, *, chapter: str, preset: str | None = None, from_scratch: b
     finished = 0
     claimed: list = []
 
+    stage_rows = []
+    seen_st = set()
+    for src in files:
+        name = pipeline.page_preset_for(Path(src), chapter, preset, cache)
+        if not name:
+            continue
+        try:
+            pr = pipeline.get_preset(cfg, name)
+        except KeyError:
+            continue
+        for st in pipeline.enabled_stages(pr, cfg):
+            if st["id"] not in seen_st:
+                seen_st.add(st["id"])
+                stage_rows.append(dict(st))
+
     def report(done: int) -> None:
+        if stage_rows:
+            state = "done" if total and done >= total else "run"
+            pipeline._publish_stages(progress, [
+                {"id": s["id"], "label": s["label"], "done": done, "total": max(1, total),
+                 "state": state, "eta_s": None} for s in stage_rows
+            ])
         if not progress:
             return
         try:

@@ -2748,7 +2748,7 @@ async function refreshProcStatus(){
     el.classList.remove('done','part','run','none','stop');
     if(panel){PROC_VIEW=a;renderPipeSteps()}
     if(a.job){running=true;const j=a.job;
-      if(j.stages&&j.stages.length&&j.stage!=='cloud'&&j.backend!=='cloud'){
+      if(j.stages&&j.stages.length){
         if(panel){el.textContent=j.paused?'пауза':'';showProcCtrl(j)}
         else el.textContent=(j.paused?'пауза ':'')+(j.done||0)+'/'+(j.total||0);
         el.classList.add('run');if(btn)btn.hidden=true;return}
@@ -2775,7 +2775,7 @@ async function refreshProcStatus(){
     else el.textContent=(full?'обработано ':'частично ')+a.d+'/'+a.t;
     el.title=`страниц в кеше для текущего пресета: ${a.d} из ${a.t}`+(a.lg?` · ещё ${a.lg} стр. на старом пути (пресет страницы «как сейчас»)`:'');
     if(btn){btn.hidden=false;btn.disabled=false;btn.textContent=full?'Переобработать':(a.d?'Продолжить':'Обработать');btn.dataset.again=full?'1':'';
-      btn.title=full?'Пересчитать все страницы с нуля, игнорируя кеш. Выбранные пресеты страниц сохраняются.':'Прогнать шаги пресета для всех страниц и положить в кеш. Уже готовые берутся из кеша. Само не стартует.'}});
+      btn.title=full?'Спросить, пересчитать всё с начала или начиная с выбранного этапа. Предыдущие этапы берутся из кеша.':'Прогнать шаги пресета для всех страниц и положить в кеш. Уже готовые берутся из кеша. Само не стартует.'}});
   clearTimeout(PROC_POLL);if(running)PROC_POLL=setTimeout(refreshProcStatus,800);
 }
 document.addEventListener('click',async ev=>{const b=ev.target.closest&&ev.target.closest('.pproc');if(!b)return;ev.stopPropagation();ev.preventDefault();if(b.disabled)return;
@@ -2786,8 +2786,18 @@ document.addEventListener('click',async ev=>{const b=ev.target.closest&&ev.targe
     if(!mode||mode==='off'||mode==='mixed'){toast('Отметьте апскейл или доводку, либо выберите конвейер',true);return}
     try{UP=await api('/api/upscale',{name:cur,op:'run',scope:'chapter'});upShow();toast('Обработка поставлена в очередь');upLoad()}catch(e){toast(e.message,true)}
     return}
-  if(again&&!confirm(`Переобработать «${label}» с нуля?\nВсе страницы будут посчитаны заново (сглаживание, 4×, кривая), кеш игнорируется. Выбранные пресеты страниц сохранятся.`))return;
-  try{const r=await api('/api/pipeline',{op:'proc_start',chapters:names,from_scratch:again,confirm:again});
+  let fromStage=null;
+  if(again){
+    let opt;try{opt=await api('/api/pipeline',{op:'proc_restart',chapters:names})}catch(e){toast(e.message,true);return}
+    const options=opt.options||[];
+    const html=`<h3>Переобработать «${esc(label)}»</h3><p class="note">Этапы идут цепочкой: выход одного — вход следующего. Предыдущие берутся из кеша, если он полный и с теми же параметрами.</p>`+
+      options.map((o,i)=>`<label class="row" style="align-items:flex-start;margin:8px 0${o.available?'':';opacity:.55'}"><input type="radio" name="rpFrom" value="${esc(o.id)}" ${o.available&&i===0?'checked':''} ${o.available?'':'disabled'} style="margin-top:4px"> <span><b>${esc(o.label)}</b>${o.reason?`<br><span class="note">${esc(o.reason)}</span>`:''}</span></label>`).join('');
+    const pick=await new Promise(resolve=>{dlg(html,async()=>{const sel=[...document.querySelectorAll('#dlg2 input[name=rpFrom]')].find(x=>x.checked);if(!sel)throw new Error('Выберите, с какого этапа начать');resolve(sel.value)});
+      $('d2c').onclick=()=>{$('modal2').classList.remove('on');resolve(null)}});
+    if(!pick)return;
+    fromStage=pick==='all'?null:pick;
+  }
+  try{const r=await api('/api/pipeline',{op:'proc_start',chapters:names,from_scratch:again&&!fromStage,confirm:again,from_stage:fromStage});
     toast(r.already?'Обработка уже идёт':`${again?'Переобработка':'Обработка'}: в очереди заданий, ${r.total} стр.`)}catch(e){toast(e.message,true)}
   schedProcStatus(300)},true);
 document.addEventListener('change',ev=>{if(ev.target.closest&&ev.target.closest('.pipepg select'))schedProcStatus(1500)});

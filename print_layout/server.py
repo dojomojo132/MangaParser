@@ -4976,12 +4976,30 @@ def proc_stop(body: dict | None = None) -> dict:
     return {"ok": True, "job": j["id"], "stopped": True}
 
 
-def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -> dict:
+def proc_restart(names: list) -> dict:
+    """Варианты «Переобработать»: всё с начала или с этапа, если кеш предыдущего актуален."""
     from . import pipeline
     names = [str(n) for n in names if n]
     if not names:
         raise ValueError("нужна глава (chapters)")
-    if from_scratch and not confirm:
+    files = []
+    chapter = ""
+    for n in names:
+        nm, pages = proc_pages(n)
+        chapter = chapter or nm
+        files.extend(pages)
+    opt = pipeline.restart_options(files, chapter=chapter or (names[0] if names else ""))
+    return opt
+
+
+def proc_start(names: list, from_scratch: bool = False, confirm: bool = False, from_stage: str | None = None) -> dict:
+    from . import pipeline
+    names = [str(n) for n in names if n]
+    if not names:
+        raise ValueError("нужна глава (chapters)")
+    if from_stage in ("", "all", "start"):
+        from_stage = None
+    if (from_scratch or from_stage) and not confirm:
         raise ValueError("«Переобработать» пересчитывает с нуля — нужно подтверждение")
     for n in names:
         j = proc_job_of(n)
@@ -4995,6 +5013,15 @@ def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -
             plan.append((n, nm, files))
     if not plan:
         raise ValueError("Нечего обрабатывать: пресет конвейера не выбран (старый путь). Выберите пресет в «Постобработке страниц».")
+    if from_stage:
+        opt = pipeline.restart_options([p for _n, _nm, fs in plan for p in fs], chapter=plan[0][1])
+        choice = next((o for o in opt.get("options") or [] if o.get("id") == from_stage), None)
+        if not choice or not choice.get("available"):
+            raise ValueError((choice or {}).get("reason") or "этот этап сейчас недоступен — начните раньше")
+        stages = opt.get("stages") or []
+        if stages and from_stage == stages[0]["id"]:
+            from_scratch = True
+            from_stage = None
     total = sum(len(p[2]) for p in plan)
     jid, job = new_job("process")
     job["backend"] = pipeline.backend_name()
@@ -5021,7 +5048,8 @@ def proc_start(names: list, from_scratch: bool = False, confirm: bool = False) -
                 prog.stages = lambda rows, _b=base: job.update(stages=list(rows or []), paused=bool(job.get("pause")))
                 try:
                     recs = pipeline.process_files(
-                        files, chapter=nm, from_scratch=bool(from_scratch), log=log, progress=prog,
+                        files, chapter=nm, from_scratch=bool(from_scratch), from_stage=from_stage,
+                        log=log, progress=prog,
                         cancelled=lambda: bool(job.get("cancel")), skip_legacy=True, control=ctrl,
                     )
                 except RuntimeError as e:
@@ -5088,7 +5116,7 @@ def pipeline_api(body: dict | None = None) -> dict:
             raise ValueError("нужен page_key (глава/файл)")
         pipeline.default_cache().set_page_preset(key, body.get("preset"))
         return pipeline.api_state()
-    if op in ("proc_status", "proc_start", "proc_pause", "proc_resume", "proc_stop"):
+    if op in ("proc_status", "proc_start", "proc_pause", "proc_resume", "proc_stop", "proc_restart"):
         if op == "proc_pause":
             return proc_pause(body)
         if op == "proc_resume":
@@ -5098,7 +5126,9 @@ def pipeline_api(body: dict | None = None) -> dict:
         names = body.get("chapters") or ([body["chapter"]] if body.get("chapter") else [])
         if op == "proc_status":
             return proc_status(names)
-        return proc_start(names, bool(body.get("from_scratch")), bool(body.get("confirm")))
+        if op == "proc_restart":
+            return proc_restart(names)
+        return proc_start(names, bool(body.get("from_scratch")), bool(body.get("confirm")), body.get("from_stage"))
     if op == "selftest":
         from .layout import _maybe_descreen
         from . import descreen

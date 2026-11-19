@@ -92,6 +92,7 @@ PDF_DEFAULTS = {"color": "gray", "bpc": 1, "filter": "flate", "dpi": 600, "quali
 
 # Порядок page-шагов (до раскладки). finish — старая доводка, по умолчанию выкл.
 PAGE_STEPS = ("descreen", "upscale", "curve_b", "finish")
+STAGE_BLOB = {"descreen": "descreen", "upscale": "upscale", "curve_b": "curve_b", "finish": "final"}
 STAGE_SHORT = {
     "descreen": "Сглаживание",
     "upscale": "Апскейл",
@@ -933,18 +934,29 @@ def finish_after_upscale(
     from_scratch: bool,
     chapter: str,
     preset_name: str,
+    resume_at: str | None = None,
 ) -> dict:
-    """Кривая, доводка, запись итога и манифест. Общий хвост постраничного и пакетного пути."""
+    """Кривая, доводка, запись итога и манифест. Общий хвост постраничного и пакетного пути.
+
+    resume_at='finish' — картинка уже после кривой, кривую не повторяем.
+    resume_at задан — хвост пишется заново (переобработка с этапа).
+    """
+    sh = rec.setdefault("stage_hash", {})
     if need_up:
         cur_hash = up_hash
-    if step_on(preset, "curve_b"):
+    redo_tail = bool(from_scratch or resume_at)
+    if step_on(preset, "curve_b") and resume_at != "finish":
         bp = step_params(preset, "curve_b")
         b_hash = step_hash("curve_b", bp, cur_hash)
         t0 = time.perf_counter()
         cur_im = apply_curve_b(cur_im, T=float(bp.get("T", 50)), k=float(bp.get("k", 0.6)), p=float(bp.get("p", 2)))
         rec.setdefault("timings", {})["curve_b_s"] = time.perf_counter() - t0
         rec.setdefault("cache", {})["curve_b"] = "computed"
+        cache.write_blob("curve_b", b_hash, cur_im, overwrite=redo_tail)
+        sh["curve_b"] = b_hash
         cur_hash = b_hash
+    elif not step_on(preset, "curve_b"):
+        sh["curve_b"] = "skip"
     if step_on(preset, "finish"):
         fp = step_params(preset, "finish")
         f_hash = step_hash("finish", fp, cur_hash)
@@ -952,17 +964,20 @@ def finish_after_upscale(
         cur_im = apply_finish(cur_im, tone=fp.get("tone") or "soft", sharp=fp.get("sharp") or "soft")
         rec.setdefault("timings", {})["finish_s"] = time.perf_counter() - t0
         cur_hash = f_hash
+        sh["finish"] = f_hash
+    else:
+        sh["finish"] = "skip"
     final_path = cache.blob_path("final", cur_hash)
-    if (not from_scratch) and final_path.is_file() and rec["cache"].get("upscale") == "hit" and not step_on(preset, "curve_b") and not step_on(preset, "finish"):
+    if (not redo_tail) and final_path.is_file() and rec["cache"].get("upscale") == "hit" and not step_on(preset, "curve_b") and not step_on(preset, "finish"):
         cur_im = Image.open(final_path)
         cur_im.load()
         rec["cache"]["final"] = "hit"
-    elif final_path.is_file() and not from_scratch:
+    elif final_path.is_file() and not redo_tail:
         rec["cache"]["final"] = "hit-exists"
     else:
         if cur_im.mode not in ("L", "RGB"):
             cur_im = to_L(cur_im)
-        cache.write_blob("final", cur_hash, cur_im, overwrite=from_scratch)
+        cache.write_blob("final", cur_hash, cur_im, overwrite=redo_tail)
         rec["cache"]["final"] = "miss"
     rec["final_path"] = str(cache.blob_path("final", cur_hash) if final_path.is_file() or True else final_path)
     rec["final_hash"] = cur_hash
@@ -978,6 +993,113 @@ def finish_after_upscale(
     jsonstore.atomic_write_text(man_path, json.dumps(rec, ensure_ascii=False, indent=2, default=str) + "\n")
     rec["manifest"] = str(man_path)
     return rec
+
+
+def _enabled_ids(preset: dict, live_config: dict | None = None) -> list[str]:
+    return [s["id"] for s in enabled_stages(preset, live_config)]
+
+
+def _load_stage_image(cache: "PipelineCache", rec: dict, sid: str):
+    """Картинка выхода этапа или (None, 'skip'|None)."""
+    h = (rec.get("stage_hash") or {}).get(sid)
+    if h in (None, "", "skip"):
+        return None, h
+    path = cache.blob_path(STAGE_BLOB[sid], str(h))
+    if not path.is_file():
+        return None, h
+    im = Image.open(path)
+    im.load()
+    return im, h
+
+
+def _image_before(cache: "PipelineCache", rec: dict, stage: str, enabled: list[str]):
+    """Выход предыдущего включённого этапа. skip — смотрим ещё раньше."""
+    i = enabled.index(stage)
+    for sid in reversed(enabled[:i]):
+        im, h = _load_stage_image(cache, rec, sid)
+        if im is not None:
+            return im, str(h)
+        if h == "skip":
+            continue
+        return None, None
+    return None, None
+
+
+def restart_options(files: list[Path], *, chapter: str, preset: str | None = None,
+                    live_config: dict | None = None) -> dict:
+    """Что можно переобработать: всё с начала или с этапа, если кеш предыдущего полный и с теми же параметрами."""
+    cfg = proc_cfg(live_config)
+    cache = default_cache()
+    files = [Path(p) for p in files]
+    stages: list[dict] = []
+    seen = set()
+    ready_pages = 0
+    total_pages = 0
+    for src in files:
+        name = page_preset_for(src, chapter, preset, cache)
+        if not name:
+            continue
+        total_pages += 1
+        pr = get_preset(cfg, name)
+        for st in enabled_stages(pr, cfg):
+            if st["id"] not in seen:
+                seen.add(st["id"])
+                stages.append(dict(st))
+        h = src_sha1(cache, src, compute=False)
+        fp = page_steps_fp(pr, cfg, bool(pr.get("split_spreads", True)))
+        if h and cache.read_index(index_key(h, fp)):
+            ready_pages += 1
+    order = {sid: i for i, sid in enumerate(PAGE_STEPS)}
+    stages.sort(key=lambda s: order.get(s["id"], 99))
+    for i, st in enumerate(stages, 1):
+        st["label"] = f"{i}. {st['name']}"
+    first = stages[0]["id"] if stages else None
+    options = [{"id": "all", "label": "Всё с начала", "available": True, "reason": "",
+                "stage": first}]
+    if not stages:
+        return {"ok": True, "stages": [], "options": options, "ready": 0, "total": 0}
+    stale = ready_pages != total_pages
+    stale_why = (f"Кеш неполный или параметры этапов изменились ({ready_pages} из {total_pages} стр.). "
+                 f"Можно только с «{stages[0]['name']}».")
+    for i, st in enumerate(stages):
+        if i == 0:
+            options.append({"id": st["id"], "label": f"Начиная с «{st['name']}» — этот этап и все следующие",
+                            "available": True, "reason": "", "stage": st["id"]})
+            continue
+        prev = stages[i - 1]
+        missing = 0
+        if not stale:
+            for src in files:
+                name = page_preset_for(src, chapter, preset, cache)
+                if not name:
+                    continue
+                pr = get_preset(cfg, name)
+                h = src_sha1(cache, src, compute=False)
+                fp = page_steps_fp(pr, cfg, bool(pr.get("split_spreads", True)))
+                recs = cache.read_index(index_key(h, fp)) or []
+                enabled = _enabled_ids(pr, cfg)
+                for rec in recs:
+                    mark = (rec.get("stage_hash") or {}).get(prev["id"])
+                    if mark == "skip":
+                        continue
+                    if not mark or not cache.has_blob(STAGE_BLOB[prev["id"]], str(mark)):
+                        missing += 1
+        avail = (not stale) and missing == 0 and ready_pages > 0
+        if stale:
+            reason = stale_why
+        elif missing:
+            reason = (f"Кеш этапа «{prev['name']}» неполный ({missing}). "
+                      f"Начните с «{prev['name']}» или раньше.")
+        else:
+            reason = ""
+        options.append({
+            "id": st["id"],
+            "label": f"Начиная с «{st['name']}» — этот этап и все следующие",
+            "available": avail,
+            "reason": reason,
+            "stage": st["id"],
+        })
+    return {"ok": True, "stages": stages, "options": options, "ready": ready_pages, "total": total_pages}
 
 
 def process_source(
@@ -996,11 +1118,13 @@ def process_source(
     log: Callable[[str], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
     engine_hook: Callable | None = None,
+    resume_at: str | None = None,
 ) -> list[dict]:
     """Обработать исходник до итога page-шагов. Разворот (w>h) режется после descreen, до 4×.
 
     Возвращает список записей (1 или 2 половины). Кеш: 4× + итог по хешу шага.
-    from_scratch=True — не брать кеш этой страницы (пересчёт с нуля, §14).
+    from_scratch=True — не брать кеш этой страницы (пересчёт с нуля).
+    resume_at — переобработать с этого этапа; предыдущие берутся из кеша.
     """
     def say(msg: str) -> None:
         if log:
@@ -1016,6 +1140,77 @@ def process_source(
     src_hash = src_sha1(cache, src)
     steps_fp = page_steps_fp(preset, live_config, split_spreads)
     ikey = index_key(src_hash, steps_fp)
+    enabled = _enabled_ids(preset, live_config)
+    if resume_at and resume_at in enabled and enabled.index(resume_at) > 0:
+        got = cache.read_index(ikey) or []
+        if not got:
+            raise RuntimeError(f"нет актуального кеша до этапа «{resume_at}»")
+        records = []
+        for old in got:
+            im, prev_h = _image_before(cache, old, resume_at, enabled)
+            if im is None or not prev_h:
+                raise RuntimeError(f"кеш предыдущего этапа для {src.name} неполный")
+            rec = dict(old)
+            rec["cache"] = dict(old.get("cache") or {})
+            rec["stage_hash"] = dict(old.get("stage_hash") or {})
+            rec["timings"] = {}
+            rec.update(src=str(src), page_key=page_key, chapter=chapter, preset=preset_name)
+            if resume_at == "upscale":
+                # im — выход сглаживания. Апскейл и всё после него считаем заново.
+                plan = plan_upscale(im, prev_h, preset, live_config)
+                rec["stage_hash"]["descreen"] = prev_h
+                rec["sheet_dpi"] = plan["sheet_dpi"]
+                rec["min_dpi"] = plan["min_dpi"]
+                rec["need_upscale"] = plan["need_up"]
+                rec["tile"] = plan["tile"]
+                cur_im, cur_hash = im, prev_h
+                need_up, up_hash = plan["need_up"], plan["up_hash"]
+                if not need_up:
+                    rec["cache"]["upscale"] = "skip"
+                    rec["stage_hash"]["upscale"] = "skip"
+                    rec["upscale_size"] = list(cur_im.size)
+                else:
+                    in_png = work_dir / f"{rec['page_id']}_in.png"
+                    out_png = work_dir / f"{rec['page_id']}_up.png"
+                    try:
+                        if out_png.exists():
+                            out_png.unlink()
+                        _save_temp_png(cur_im if cur_im.mode in ("RGB", "L") else flatten_rgb(cur_im), in_png)
+                        if engine_hook is not None:
+                            info = engine_hook(in_png, out_png, plan["up_cfg"], plan["tile"])
+                        else:
+                            info = run_engine(in_png, out_png, plan["up_cfg"], plan["tile"], log=log, cancelled=cancelled)
+                        cur_im = Image.open(out_png)
+                        cur_im.load()
+                        if cur_im.mode != "L":
+                            cur_im = to_L(cur_im)
+                        cache.write_blob("upscale", up_hash, cur_im, overwrite=True)
+                        rec["cache"]["upscale"] = "miss"
+                        rec["stage_hash"]["upscale"] = up_hash
+                        rec["upscale_path"] = str(cache.blob_path("upscale", up_hash))
+                        rec["upscale_size"] = list(cur_im.size)
+                        rec["engine"] = {k: info[k] for k in info if k != "stderr"}
+                    finally:
+                        _unlink_quietly(in_png, out_png)
+                rec = finish_after_upscale(
+                    rec, cur_im, cur_hash, need_up=need_up, up_hash=up_hash, preset=preset,
+                    cache=cache, from_scratch=True, chapter=chapter, preset_name=preset_name,
+                    resume_at="upscale",
+                )
+            else:
+                rec = finish_after_upscale(
+                    rec, im, prev_h, need_up=False, up_hash=prev_h, preset=preset,
+                    cache=cache, from_scratch=True, chapter=chapter, preset_name=preset_name,
+                    resume_at=resume_at,
+                )
+            records.append(rec)
+        try:
+            cache.write_index(ikey, records, src_hash=src_hash, steps_fp=steps_fp, preset=preset_name)
+        except Exception as e:  # noqa: BLE001
+            say(f"  индекс обработки не записан: {e}")
+        return records
+    if resume_at and resume_at in enabled and enabled.index(resume_at) == 0:
+        from_scratch = True
     if not from_scratch:  # t468: страница уже обработана этим набором шагов — берём готовое, без descreen/4×/B
         got = cache.read_index(ikey)
         if got:
@@ -1051,6 +1246,8 @@ def process_source(
 
     # --- descreen (не храним, дёшево пересчитать), разворот режется до апскейла ---
     halves, ds_meta = prepare_halves(im, src_hash, preset, split_spreads, say=say, src_name=src.name)
+    for _side, him, h_in in halves:
+        cache.write_blob("descreen", h_in, him, overwrite=from_scratch)
 
     for side, him, h_in in halves:
         page_id = src.stem + (f"_{side}" if side else "")
@@ -1067,6 +1264,7 @@ def process_source(
             "descreen": ds_meta,
             "cache": {},
             "timings": {},
+            "stage_hash": {"descreen": h_in},
         }
         cur_im = him
         cur_hash = h_in
@@ -1086,6 +1284,7 @@ def process_source(
 
         if not need_up:
             rec["cache"]["upscale"] = "skip"
+            rec["stage_hash"]["upscale"] = "skip"
             rec["upscale_size"] = list(cur_im.size)
         else:
             blob = cache.blob_path("upscale", up_hash)
@@ -1093,6 +1292,7 @@ def process_source(
                 cur_im = Image.open(blob)
                 cur_im.load()
                 rec["cache"]["upscale"] = "hit"
+                rec["stage_hash"]["upscale"] = up_hash
                 rec["upscale_path"] = str(blob)
                 rec["upscale_size"] = list(cur_im.size)
                 say(f"  upscale {page_id} CACHE HIT {cur_im.size}")
@@ -1116,6 +1316,7 @@ def process_source(
                         cur_im = to_L(cur_im)
                     cache.write_blob("upscale", up_hash, cur_im, overwrite=from_scratch)
                     rec["cache"]["upscale"] = "miss"
+                    rec["stage_hash"]["upscale"] = up_hash
                     rec["upscale_path"] = str(cache.blob_path("upscale", up_hash))
                     rec["upscale_size"] = list(cur_im.size)
                     rec["timings"]["upscale_s"] = wall
@@ -1780,10 +1981,96 @@ def enabled_stages(preset: dict, live_config: dict | None = None) -> list[dict]:
     return rows
 
 
+def _resume_stage(from_stage: str | None, cfg: dict, preset: str | None) -> str | None:
+    """Поздний этап для переобработки. Первый этап и «всё» — это пересчёт с нуля, не resume."""
+    if not from_stage or from_stage in ("all", "start"):
+        return None
+    name = preset or active_preset(cfg)
+    if not name:
+        return None
+    try:
+        enabled = _enabled_ids(get_preset(cfg, name), cfg)
+    except KeyError:
+        return None
+    if from_stage not in enabled or enabled.index(from_stage) == 0:
+        return None
+    return from_stage
+
+
+def _publish_stages(progress, rows) -> None:
+    fn = getattr(progress, "stages", None) if progress else None
+    if not fn:
+        return
+    try:
+        fn(rows)
+    except Exception:
+        pass
+
+
+def run_resume(files, *, resume_at: str, chapter: str, preset: str | None, log, live_config,
+               progress, cancelled, skip_legacy: bool, stage: str, cache, cfg: dict,
+               control=None, engine_hook=None) -> list:
+    """Переобработка с этапа: предыдущие картинки из кеша, этот этап и следующие заново."""
+    from .pipe_fast import StageBoard
+
+    files = [Path(p) for p in files]
+    found = []
+    seen = set()
+    for src in files:
+        name = page_preset_for(src, chapter, preset, cache)
+        if not name:
+            continue
+        try:
+            pr = get_preset(cfg, name)
+        except KeyError:
+            continue
+        for st in enabled_stages(pr, cfg):
+            if st["id"] not in seen:
+                seen.add(st["id"])
+                found.append(dict(st))
+    order = {sid: i for i, sid in enumerate(PAGE_STEPS)}
+    found.sort(key=lambda s: order.get(s["id"], 99))
+    for i, st in enumerate(found, 1):
+        st["label"] = f"{i}. {st['name']}"
+    board = StageBoard(found, len(files), lambda rows: _publish_stages(progress, rows))
+    if resume_at in board.ids:
+        board.begin(resume_at)
+    out = []
+    for i, src in enumerate(files):
+        if control is not None:
+            control.checkpoint()
+        elif cancelled and cancelled():
+            raise RuntimeError("отменено")
+        src = Path(src)
+        pk = page_key_of(chapter, src.name, src)
+        name = page_preset_for(src, chapter, preset, cache)
+        if not name:
+            if skip_legacy:
+                board.complete_all(i)
+                continue
+            raise ValueError("пресет не выбран (режим «как сейчас» пайплайн не гоняет)")
+        recs = process_source(
+            src, preset_name=name, cfg=cfg, cache=cache, chapter=chapter, page_key=pk,
+            live_config=cfg, from_scratch=False, cache_only=False,
+            work_dir=cache.root / "tmp" / chapter, log=log, engine_hook=engine_hook,
+            cancelled=cancelled, resume_at=resume_at,
+        )
+        for sid in board.ids:
+            board.mark(i, sid)
+        out.extend(recs)
+        if progress:
+            try:
+                progress(stage, i + 1, len(files))
+            except Exception:
+                pass
+    return out
+
+
 def process_files(files: list[Path], *, chapter: str, preset: str | None = None,
                   from_scratch: bool = False, cache_only: bool = False, log=None, live_config: dict | None = None,
                   progress=None, engine_hook=None, cancelled=None, skip_legacy: bool = False,
-                  stage: str = "pipeline", control=None, batch_runner=None) -> list[dict]:
+                  stage: str = "pipeline", control=None, batch_runner=None,
+                  from_stage: str | None = None) -> list[dict]:
     """Обработать список исходников. Пресет страницы важнее переданного/глобального.
 
     progress(stage, done, total) — после каждой исходной страницы (t459: счётчик в стадии pipeline).
@@ -1791,12 +2078,20 @@ def process_files(files: list[Path], *, chapter: str, preset: str | None = None,
     остаются на домашнем пути: сборка кеш не пересчитывает, тесты движка не ходят в облако.
     """
     cfg = proc_cfg(live_config)
+    resume = _resume_stage(from_stage, cfg, preset)
+    if resume and not cache_only:
+        cache = default_cache()
+        return run_resume(
+            files, resume_at=resume, chapter=chapter, preset=preset, log=log, live_config=cfg,
+            progress=progress, cancelled=cancelled, skip_legacy=skip_legacy, stage=stage,
+            cache=cache, cfg=cfg, control=control, engine_hook=engine_hook,
+        )
     if engine_hook is None and not cache_only and backend_name(cfg) == "cloud":
         from .cloud_pipeline import run_cloud
         return run_cloud(
             files, chapter=chapter, preset=preset, from_scratch=from_scratch, log=log,
             live_config=cfg, progress=progress, cancelled=cancelled, skip_legacy=skip_legacy,
-            stage=stage,
+            stage=stage, from_stage=from_stage,
         )
     cache = default_cache()
     out = []

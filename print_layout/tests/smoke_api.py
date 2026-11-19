@@ -3272,8 +3272,82 @@ def cloud_backend_checks():
             os.environ["MANGAPARSER_PIPELINE_CACHE"] = old_cache
 
 
+def reprocess_stage_checks():
+    """Переобработка с этапа: предыдущие из кеша, движок не зовётся. Обычная обработка без from_scratch кеш не игнорирует."""
+    print("== переобработка с этапа")
+    import os
+    from copy import deepcopy
+    from PIL import Image
+    from print_layout import pipeline
+    html = (Path(pipeline.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    ok("proc_restart" in html and 'name="rpFrom"' in html and "Переобработать" in html,
+       "диалог «Переобработать»: всё с начала или с этапа")
+    root = Path(tempfile.mkdtemp(prefix="mp_reproc_"))
+    old = os.environ.get("MANGAPARSER_PIPELINE_CACHE")
+    os.environ["MANGAPARSER_PIPELINE_CACHE"] = str(root / "cache")
+    calls = []
+
+    def hook(src, dst, cfg, tile):
+        calls.append(Path(src).name)
+        with Image.open(src) as im:
+            im.load()
+            im.resize((max(1, im.width * int(cfg["scale"])), max(1, im.height * int(cfg["scale"]))), Image.NEAREST).save(dst)
+        return {"wall_s": 0.01, "tile": tile, "backend": "local"}
+
+    try:
+        d = root / "re-ch"
+        d.mkdir()
+        Image.new("RGB", (40, 60), (180, 40, 40)).save(d / "001.png")
+        Image.new("RGB", (40, 60), (40, 40, 180)).save(d / "002.png")
+        preset = deepcopy(pipeline.builtin_presets()["samsung-laser"])
+        for st in preset["steps"]:
+            if st["id"] == "upscale":
+                st["params"] = {**st["params"], "scale": 2}
+        cfg = {"pipeline": {"backend": "local", "active_preset": "re-p", "presets": {"re-p": preset}},
+               "upscale": {"backend": "local"}}
+        files = [d / "001.png", d / "002.png"]
+        pipeline.process_files(files, chapter="re-ch", preset="re-p", from_scratch=True, engine_hook=hook,
+                               live_config=cfg, log=lambda *a: None)
+        n0 = len(calls)
+        ok(n0 == 2, f"первый прогон зовёт движок по страницам ({n0})")
+        opt = pipeline.restart_options(files, chapter="re-ch", preset="re-p", live_config=cfg)
+        by = {o["id"]: o for o in opt["options"]}
+        ok(by["all"]["available"] and by.get("curve_b", {}).get("available") and by.get("upscale", {}).get("available"),
+           f"после полного кеша можно с кривой и с апскейла: {[(o['id'], o['available']) for o in opt['options']]}")
+        calls.clear()
+        pipeline.process_files(files, chapter="re-ch", preset="re-p", from_stage="curve_b", engine_hook=hook,
+                               live_config=cfg, log=lambda *a: None)
+        ok(calls == [], f"с кривой движок не зовётся, апскейл из кеша ({calls})")
+        calls.clear()
+        pipeline.process_files(files, chapter="re-ch", preset="re-p", from_scratch=False, engine_hook=hook,
+                               live_config=cfg, log=lambda *a: None)
+        ok(calls == [], "обычная «Обработать» по-прежнему берёт готовый кеш и движок не трогает")
+        bumped = deepcopy(cfg)
+        for st in bumped["pipeline"]["presets"]["re-p"]["steps"]:
+            if st["id"] == "curve_b":
+                st["params"] = {**st["params"], "k": 0.2}
+        opt2 = pipeline.restart_options(files, chapter="re-ch", preset="re-p", live_config=bumped)
+        curve = next(o for o in opt2["options"] if o["id"] == "curve_b")
+        ok(curve["available"] is False and "Сглаж" in curve["reason"] and by_all(opt2),
+           f"другие параметры кривой: с кривой нельзя, причина есть ({curve['reason'][:80]})")
+        calls.clear()
+        pipeline.process_files(files, chapter="re-ch", preset="re-p", from_scratch=True, engine_hook=hook,
+                               live_config=cfg, log=lambda *a: None)
+        ok(len(calls) == 2, f"«всё с начала» снова зовёт движок ({len(calls)})")
+    finally:
+        if old is None:
+            os.environ.pop("MANGAPARSER_PIPELINE_CACHE", None)
+        else:
+            os.environ["MANGAPARSER_PIPELINE_CACHE"] = old
+
+
+def by_all(opt) -> bool:
+    return bool(next(o for o in opt["options"] if o["id"] == "all")["available"])
+
+
 def main():
     static_checks()
+    reprocess_stage_checks()
     cloud_backend_checks()
     descreen_gate_checks()
     force_layout_checks()
