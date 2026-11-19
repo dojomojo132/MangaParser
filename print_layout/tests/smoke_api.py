@@ -2303,9 +2303,18 @@ def split_checks(api, server, inp, out, tmp, a, b, base):
     st, r = post("/api/pages/restore", {"chapter": "sp-ltr", "all": True})
     ok(st == 200 and r["excluded"] == [2] and names(d2) == ["001.png", "002.png"], "откат исключённой: исключён оригинал, половин нет")
 
-    # --- 8. превью листа = порядок половин (RTL и LTR): красная левая половина разворота и в печати слева
+    # --- 8. превью листа = порядок половин. Красная — левая половина исходного разворота.
+    # Живой config может включить descreen (страница становится серой) — в запрос кладём выкл.
+    # Превью мерим как 300×212: на Windows в логе был именно этот кадр, JPEG размывает «чистый» красный.
+    # Имена страниц в раскладке у правильного RTL и у перевёрнутого совпадают (слева всегда вторая
+    # половина при чтении справа налево). Перевёрнутый ловит оттенок, не имя файла.
+    def _rb(im):
+        r, g, b = im.convert("RGB").resize((1, 1), Image.BOX).getpixel((0, 0))
+        return r - b
+
     def sheet_order(n, reading):
-        B = {"chapter": n, **base, "reading": reading, "rtl": reading == "rtl", "imposition": "normal"}
+        B = {"chapter": n, **base, "reading": reading, "rtl": reading == "rtl",
+             "imposition": "normal", "descreen": False}
         st_, rl = api.req("/api/layout", B)
         err = None
         if rl.get("job"):
@@ -2316,42 +2325,46 @@ def split_checks(api, server, inp, out, tmp, a, b, base):
         elif rl.get("error"):
             err = rl.get("message") or rl.get("error")
         st_, rl = api.req("/api/layout", B)
+        pages = (((rl.get("info") or {}).get("sheet_list") or [{}])[0].get("pages") or [])
         ps = sorted([p for p in out.rglob("sheet01.jpg") if n in p.parts or n in str(p)], key=lambda p: p.stat().st_mtime)
         if not ps:
             return None, err or rl.get("error") or "нет превью sheet01.jpg"
-        with Image.open(ps[-1]) as im:
-            im = im.convert("RGB")
-            im.thumbnail((300, 300))
-            xr, xb = [], []
-            for i, (r_, g_, b_) in enumerate(im.getdata()):
-                x = i % im.size[0]
-                if r_ > 200 and g_ < 70 and b_ < 70:
-                    xr.append(x)
-                elif b_ > 200 and r_ < 70 and g_ < 70:
-                    xb.append(x)
-            wh = im.size
-        if not xr or not xb:
-            return None, f"на {ps[-1].name} нет чистого красного и синего ({wh[0]}×{wh[1]})"
-        return (sum(xr) / len(xr), sum(xb) / len(xb)), None
+        with Image.open(ps[-1]) as src:
+            im = src.convert("RGB").resize((300, 212), Image.LANCZOS)
+        left, right = _rb(im.crop((0, 0, 150, 212))), _rb(im.crop((150, 0, 300, 212)))
+        gap = left - right
+        file_rb = []
+        for name in pages[:2]:
+            fp = inp / n / name
+            if not fp.is_file():
+                file_rb.append(None)
+                continue
+            with Image.open(fp) as fim:
+                file_rb.append(_rb(fim))
+        matches = (len(file_rb) == 2 and file_rb[0] is not None and file_rb[1] is not None
+                   and (left > 0) == (file_rb[0] > 0) and (right > 0) == (file_rb[1] > 0))
+        if abs(gap) < 8:
+            return None, f"на 300×212 оттенки не разошлись (лево {left}, право {right}), страницы {pages}"
+        return {"red_left": gap > 0, "gap": gap, "pages": pages, "matches": matches}, None
     d5 = mk("sp-pvr", "rtl")
     spread(d5 / "001.png", 400, 200)
     library.register(d5, out)
     post("/api/pages/split", {"chapter": "sp-pvr", "pages": [1]})
     o, why = sheet_order("sp-pvr", "auto")
-    ok(o is not None and o[0] < o[1], f"RTL: на листе красная (левая половина разворота) слева, синяя справа {o or why}")
+    ok(o and o["red_left"] and o["matches"], f"RTL: на листе красная (левая половина разворота) слева, синяя справа {o or why}")
     d6 = mk("sp-pvl", "ltr")
     spread(d6 / "001.png", 400, 200)
     library.register(d6, out)
     post("/api/pages/split", {"chapter": "sp-pvl", "pages": [1]})
     o, why = sheet_order("sp-pvl", "auto")
-    ok(o is not None and o[0] < o[1], f"LTR: на листе красная слева, синяя справа {o or why}")
+    ok(o and o["red_left"] and o["matches"], f"LTR: на листе красная слева, синяя справа {o or why}")
     # неверный порядок (LTR-половины в RTL-раскладке) должен быть виден как инверсия - тест на самом тесте
     d7 = mk("sp-pvx", "rtl")
     spread(d7 / "001.png", 400, 200)
     library.register(d7, out)
     post("/api/pages/split", {"chapter": "sp-pvx", "pages": [1], "order": "ltr"})
     o, why = sheet_order("sp-pvx", "auto")
-    ok(o is not None and o[0] > o[1], f"контроль: порядок LTR в RTL-раскладке даёт перевёрнутый разворот {o or why}")
+    ok(o and (not o["red_left"]) and o["matches"], f"контроль: порядок LTR в RTL-раскладке даёт перевёрнутый разворот {o or why}")
 
 
 def split_bulk_checks(api, server, inp, out, tmp):
