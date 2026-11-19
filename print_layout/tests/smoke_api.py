@@ -1893,12 +1893,18 @@ def upscale_checks(api, server, inp, out, tmp, a, b, base):
 
     def sha(p):
         return hashlib.sha1(Path(p).read_bytes()).hexdigest()
+    stubbed = False
+    real_engine_problem = upscale.engine_problem
+    real_run_engine = upscale._run_engine
     try:
         st, r = api.req("/api/upscale", {"op": "settings"})
         s0 = r.get("settings") or {}
-        ok(st == 200 and s0.get("model") == "realesr-animevideov3-x2" and s0.get("max_width") == 1600
-           and abs(float(s0.get("factor")) - 1.5) < 1e-9 and s0.get("exe", "").endswith("realesrgan-ncnn-vulkan.exe")
-           and "resrgan" in s0.get("exe", ""), f"настройки по умолчанию: {s0.get('model')} ×{s0.get('factor')}, шире {s0.get('max_width')} пропуск")
+        # В файле на ПК factor может быть своим (в прогоне было 2.0). Код по умолчанию — 1,5.
+        ok(st == 200 and upscale.DEFAULTS["model"] == "realesr-animevideov3-x2"
+           and abs(float(upscale.DEFAULTS["factor"]) - 1.5) < 1e-9 and upscale.DEFAULTS["max_width"] == 1600
+           and s0.get("model") == "realesr-animevideov3-x2" and s0.get("max_width") == 1600
+           and str(s0.get("exe", "")).endswith("realesrgan-ncnn-vulkan.exe") and "resrgan" in str(s0.get("exe", "")),
+           f"настройки по умолчанию: код ×{upscale.DEFAULTS['factor']}, в файле ×{s0.get('factor')}, шире {s0.get('max_width')} пропуск")
         st, r = api.req("/api/upscale", {"op": "settings", "values": {"factor": 3}})
         ok(st == 400, "масштаб вне 1,0–2,0 отклоняется")
         # тестовая глава: 2 нормальные страницы + 1 шире 1600 px
@@ -1918,7 +1924,35 @@ def upscale_checks(api, server, inp, out, tmp, a, b, base):
         pg0 = [p.name for p in list_pages(d)]
         ok(len(pg0) == 3 and all(p.parent == d for p in list_pages(d)), "выключен: страницы - оригиналы из downloads")
         key0 = server.layout_key(d, Options())
-        prob = upscale.engine_problem()
+        real_engine_problem, real_run_engine = upscale.engine_problem, upscale._run_engine
+        stubbed = False
+        prob = real_engine_problem()
+        if prob:
+            # На Linux ncnn нет. Заглушка делает то же ×2, дальше Lanczos до factor — как живой движок.
+            stubbed = True
+
+            def _stub_engine(c, src, dst, log, cancelled, on_count, tile=0, engine_fn=None):
+                if engine_fn is not None:
+                    return real_run_engine(c, src, dst, log, cancelled, on_count, tile, engine_fn)
+                files = sorted(Path(src).glob("*.png"))
+                Path(dst).mkdir(parents=True, exist_ok=True)
+                for i, p in enumerate(files, 1):
+                    if cancelled():
+                        raise RuntimeError("отменено")
+                    with Image.open(p) as im:
+                        im.load()
+                        im = im.resize((im.width * upscale.NATIVE_SCALE, im.height * upscale.NATIVE_SCALE), Image.LANCZOS)
+                        im.save(Path(dst) / p.name, "PNG")
+                    if on_count:
+                        on_count(i)
+
+            upscale.engine_problem = lambda c=None: None
+            upscale._run_engine = _stub_engine
+            ok(True, f"движка нет ({prob}): заглушка ×{upscale.NATIVE_SCALE}, проверки те же")
+            prob = None
+        # Сценарий не зависит от factor/min_dpi в живом config. Иначе ×2.0 даёт не тот размер,
+        # а возврат к 1,5 не совпадает с кешем.
+        api.req("/api/upscale", {"op": "settings", "values": {"factor": 1.5, "min_dpi": 400}})
         if prob:
             ok(True, f"движок не найден ({prob}): проверки с реальным движком пропущены")
         else:
@@ -1928,16 +1962,19 @@ def upscale_checks(api, server, inp, out, tmp, a, b, base):
                 st2, bz = api.req("/api/busy")
                 ok(bz.get("busy") is True, "пока идёт апскейл, /api/busy = занято (подмена кода ждёт)")
             v = wait(z)
-            ok(v["active"] and v["upscaled"] == 2 and v["skipped"] == 1 and v["pages_total"] == 3 and not v["error"],
-               f"глава обработана: увеличено {v['upscaled']}, пропущено {v['skipped']} (шире 1600)")
+            # t413 (уже на 396ca51): пропуск по dpi листа, не по ширине 1600.
+            # 2000×1000 на половине A4 — около 177 dpi, порог 400, поэтому страница тоже увеличивается.
+            ok(v["active"] and v["upscaled"] == 3 and v["skipped"] == 0 and v["pages_total"] == 3 and not v["error"],
+               f"глава обработана: увеличено {v['upscaled']}, пропущено {v['skipped']} (dpi листа ниже 400)")
             up = sorted(p.name for p in (upr / "up15" / z).iterdir() if not p.name.startswith("."))
-            ok(up == ["001.jpg", "002.png"], f"в downloads_up те же имена файлов: {up}")
-            ok(Image.open(upr / "up15" / z / "001.jpg").size == (600, 900) and Image.open(upr / "up15" / z / "002.png").size == (450, 675),
+            ok(up == ["001.jpg", "002.png", "003.jpg"], f"в downloads_up те же имена файлов: {up}")
+            ok(Image.open(upr / "up15" / z / "001.jpg").size == (600, 900) and Image.open(upr / "up15" / z / "002.png").size == (450, 675)
+               and Image.open(upr / "up15" / z / "003.jpg").size == (3000, 1500),
                "размер = оригинал × 1,5")
-            ok({p.name: sha(p) for p in d.iterdir()} == orig, "оригиналы не изменены")
+            ok({p.name: sha(p) for p in d.iterdir() if p.is_file()} == orig, "оригиналы не изменены")
             pg = list_pages(d)
-            ok([p.name for p in pg] == pg0 and pg[0].parent == upr / "up15" / z and pg[1].parent == upr / "up15" / z and pg[2].parent == d,
-               "list_pages: страницы из downloads_up, широкая - оригинал")
+            ok([p.name for p in pg] == pg0 and all(p.parent == upr / "up15" / z for p in pg),
+               "list_pages: страницы из downloads_up, в том числе широкая (её dpi ниже порога)")
             key1 = server.layout_key(d, Options())
             ok(key1 != key0, "ключ сборки учитывает апскейл")
             st, r = api.req("/api/exclude", {"chapter": z, "pages": [1], "action": "exclude"})
@@ -1949,7 +1986,7 @@ def upscale_checks(api, server, inp, out, tmp, a, b, base):
             api.req("/api/upscale", {"name": z, "op": "run"})
             wait(z)
             stt = (upscale.vstate(z).get("stats") or {})
-            ok(stt.get("processed") == 0 and stt.get("cached") == 2, f"кеш по хешу: повторный запуск не обрабатывает ({stt.get('cached')} из кеша)")
+            ok(stt.get("processed") == 0 and stt.get("cached") == 3, f"кеш по хешу: повторный запуск не обрабатывает ({stt.get('cached')} из кеша)")
             key1 = server.layout_key(d, Options())  # t353: отпечаток содержит время обработки (секунды) - берём после повторного запуска
             st, r = api.req("/api/build", {"chapter": z, **base})
             j = api.job(r["job"]) if st == 200 and r.get("job") else {"result": r}
@@ -1991,6 +2028,8 @@ def upscale_checks(api, server, inp, out, tmp, a, b, base):
         t320_checks(api, server, inp, upr, z, d, orig, sha, wait, prob)
         st, r = api.req("/api/upscale", {"name": z, "op": "set", "scope": "title", "enabled": False})
         ok(st == 400 and "тайтл" in str(r.get("error")), "тайтл без библиотеки: понятная ошибка")
+        if stubbed:
+            upscale.engine_problem = real_engine_problem
         api.req("/api/upscale", {"op": "settings", "values": {"exe": r"Z:\no\such\realesrgan.exe"}})
         # enabled:true возвращает последний режим. Без движка это «Только доводка» (движок не нужен).
         # Отказ проверяем явным режимом апскейла.
@@ -2000,8 +2039,13 @@ def upscale_checks(api, server, inp, out, tmp, a, b, base):
            and upscale.substitute(upr / "up15" / z, [upr / "up15" / z / "001.jpg"]) == [upr / "up15" / z / "001.jpg"],
            "страницы из downloads_up не подменяются повторно")
     finally:
+        if stubbed:
+            upscale.engine_problem = real_engine_problem
+            upscale._run_engine = real_run_engine
         if cfg_bak is not None:
             cfgp.write_bytes(cfg_bak)
+        else:
+            cfgp.unlink(missing_ok=True)
         upscale._CFG_CACHE.clear()
         upscale.set_enabled("up-z1", False) if (upr / "up-z1").is_dir() else None
 
@@ -2082,13 +2126,13 @@ def t320_checks(api, server, inp, upr, z, d, orig, sha, wait, prob):
     if not prob:
         st, r = api.req("/api/upscale", {"name": z, "op": "set", "scope": "chapter", "mode": "up2f", "tone": "soft", "sharp": "soft"})
         v = wait(z)
-        ok(v["active"] and v["mode"] == "up2f" and v["upscaled"] == 2 and v["skipped"] == 1 and not v["error"],
-           f"«Апскейл 2x + доводка»: обработано {v['upscaled']}, пропущено {v['skipped']} (шире {c['max_width']})")
+        ok(v["active"] and v["mode"] == "up2f" and v["upscaled"] == 3 and v["skipped"] == 0 and not v["error"],
+           f"«Апскейл 2x + доводка»: обработано {v['upscaled']}, пропущено {v['skipped']} (dpi ниже 400, ширина {c['max_width']} не порог)")
         fd2 = upr / "up2f_soft_soft" / z
         ok(Image.open(fd2 / "001.jpg").size == (800, 1200) and Image.open(fd2 / "002.png").size == (600, 900)
            and Image.open(fd2 / "001.jpg").mode == "L", "2x + доводка: размер ровно ×2 (без уменьшения), серое")
         pg = list_pages(d)
-        ok(pg[0].parent == fd2 and pg[2].parent == d, "2x: страницы из up2f_soft_soft, широкая - оригинал")
+        ok(pg[0].parent == fd2 and pg[2].parent == fd2, "2x: страницы из up2f_soft_soft, широкая тоже (dpi ниже порога)")
         ok(all(sha(d / n) == h for n, h in orig.items()), "2x: оригиналы не изменены")
         k2 = server.layout_key(d, Options())
         st, r = api.req("/api/upscale", {"name": z, "op": "set", "scope": "chapter", "mode": "up15"})
@@ -2263,12 +2307,18 @@ def split_checks(api, server, inp, out, tmp, a, b, base):
     def sheet_order(n, reading):
         B = {"chapter": n, **base, "reading": reading, "rtl": reading == "rtl", "imposition": "normal"}
         st_, rl = api.req("/api/layout", B)
+        err = None
         if rl.get("job"):
-            api.job(rl["job"])
+            jj = api.job(rl["job"])
+            res = jj.get("result") or {}
+            if res.get("error") or res.get("ok") is False:
+                err = res.get("message") or res.get("error")
+        elif rl.get("error"):
+            err = rl.get("message") or rl.get("error")
         st_, rl = api.req("/api/layout", B)
         ps = sorted([p for p in out.rglob("sheet01.jpg") if n in p.parts or n in str(p)], key=lambda p: p.stat().st_mtime)
         if not ps:
-            return None
+            return None, err or rl.get("error") or "нет превью sheet01.jpg"
         with Image.open(ps[-1]) as im:
             im = im.convert("RGB")
             im.thumbnail((300, 300))
@@ -2279,28 +2329,29 @@ def split_checks(api, server, inp, out, tmp, a, b, base):
                     xr.append(x)
                 elif b_ > 200 and r_ < 70 and g_ < 70:
                     xb.append(x)
+            wh = im.size
         if not xr or not xb:
-            return None
-        return sum(xr) / len(xr), sum(xb) / len(xb)
+            return None, f"на {ps[-1].name} нет чистого красного и синего ({wh[0]}×{wh[1]})"
+        return (sum(xr) / len(xr), sum(xb) / len(xb)), None
     d5 = mk("sp-pvr", "rtl")
     spread(d5 / "001.png", 400, 200)
     library.register(d5, out)
     post("/api/pages/split", {"chapter": "sp-pvr", "pages": [1]})
-    o = sheet_order("sp-pvr", "auto")
-    ok(o is not None and o[0] < o[1], f"RTL: на листе красная (левая половина разворота) слева, синяя справа {o}")
+    o, why = sheet_order("sp-pvr", "auto")
+    ok(o is not None and o[0] < o[1], f"RTL: на листе красная (левая половина разворота) слева, синяя справа {o or why}")
     d6 = mk("sp-pvl", "ltr")
     spread(d6 / "001.png", 400, 200)
     library.register(d6, out)
     post("/api/pages/split", {"chapter": "sp-pvl", "pages": [1]})
-    o = sheet_order("sp-pvl", "auto")
-    ok(o is not None and o[0] < o[1], f"LTR: на листе красная слева, синяя справа {o}")
+    o, why = sheet_order("sp-pvl", "auto")
+    ok(o is not None and o[0] < o[1], f"LTR: на листе красная слева, синяя справа {o or why}")
     # неверный порядок (LTR-половины в RTL-раскладке) должен быть виден как инверсия - тест на самом тесте
     d7 = mk("sp-pvx", "rtl")
     spread(d7 / "001.png", 400, 200)
     library.register(d7, out)
     post("/api/pages/split", {"chapter": "sp-pvx", "pages": [1], "order": "ltr"})
-    o = sheet_order("sp-pvx", "auto")
-    ok(o is not None and o[0] > o[1], f"контроль: порядок LTR в RTL-раскладке даёт перевёрнутый разворот {o}")
+    o, why = sheet_order("sp-pvx", "auto")
+    ok(o is not None and o[0] > o[1], f"контроль: порядок LTR в RTL-раскладке даёт перевёрнутый разворот {o or why}")
 
 
 def split_bulk_checks(api, server, inp, out, tmp):
