@@ -539,6 +539,8 @@ def _deleted_save(chdir: Path, items: list) -> None:
     tmp = f.with_name(f.name + ".tmp")
     tmp.write_text(json.dumps({"items": items}, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(f)
+    from .layout import drop_page_cache
+    drop_page_cache(chdir)
 
 
 def _del_items_of(name: str, chs) -> list:
@@ -4193,9 +4195,10 @@ def whole_leaves(sel, man: dict) -> list[int]:
     return sorted(out)
 
 
-def printer_check() -> dict:
+def printer_check(printer: str | None = None) -> dict:
+    """Единая проверка принтера. Smoke подменяет её, чтобы dry-прогон не зависел от «offline»."""
     from .printing import printer_status
-    return printer_status()
+    return printer_status(printer)
 
 
 def tetrad_title(title, tm) -> str:
@@ -4777,12 +4780,12 @@ def exec_print(t: dict, log) -> dict:
     from .printing import print_sheets, record_print
     if not t.get("confirmed_at"):
         return {"ok": False, "error": "error", "message": "печать не подтверждена — ничего не отправлено"}
-    from .printing import printer_status, require_printer
+    from .printing import require_printer
     try:
         _prn = require_printer(t.get("printer"))
     except ValueError as e:
         return {"ok": False, "error": "printer_unavailable", "message": str(e), "printer": t.get("printer")}
-    st = printer_status(_prn)
+    st = printer_check(_prn)
     log(f"принтер: {st.get('printer')} — {st.get('message')}")
     if not st.get("ok"):
         return {"ok": False, "error": "printer_unavailable", "message": st.get("message"), "printer": st.get("printer")}

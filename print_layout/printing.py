@@ -85,9 +85,17 @@ def require_printer(printer_id: str | None) -> str:
 
 
 def printer_from_pending(rec: dict | None) -> str:
-    """Принтер уже начатого дуплекса: только из записи, без перенаправления."""
+    """Принтер уже начатого дуплекса. В старой записи поля нет — берём сохранённый в панели."""
     rec = rec or {}
     name = rec.get("printer")
+    if not name:
+        try:
+            from .duplex import settings
+            saved = (settings() or {}).get("printer")
+        except Exception:  # noqa: BLE001
+            saved = None
+        if saved:
+            name = resolve_printer(str(saved)) or str(saved)
     if not name:
         raise ValueError("в записи переворота нет принтера (старая запись) — отмените и начните печать заново")
     xs = list_printers()
