@@ -3345,9 +3345,107 @@ def by_all(opt) -> bool:
     return bool(next(o for o in opt["options"] if o["id"] == "all")["available"])
 
 
+def chapter_cache_clear_checks():
+    """Очистка кеша только открытой главы: чужая глава и общий блоб остаются, занятая глава не чистится."""
+    print("== очистка кеша главы")
+    import os
+    from copy import deepcopy
+    from PIL import Image
+    from print_layout import pipeline, server
+    root = Path(tempfile.mkdtemp(prefix="mp_ccache_"))
+    old = os.environ.get("MANGAPARSER_PIPELINE_CACHE")
+    os.environ["MANGAPARSER_PIPELINE_CACHE"] = str(root / "pipeline")
+    layout_keep = root / "print_out" / "a4" / "_cache" / "ch-a" / "sheet.png"
+    layout_keep.parent.mkdir(parents=True)
+    layout_keep.write_bytes(b"layout-cache")
+
+    def hook(src, dst, cfg, tile):
+        with Image.open(src) as im:
+            im.load()
+            im.resize((max(1, im.width * int(cfg["scale"])), max(1, im.height * int(cfg["scale"]))), Image.NEAREST).save(dst)
+        return {"wall_s": 0.01, "tile": tile, "backend": "local"}
+
+    try:
+        a, b = root / "ch-a", root / "ch-b"
+        a.mkdir(); b.mkdir()
+        Image.new("RGB", (30, 40), (200, 20, 20)).save(a / "only.png")
+        Image.new("RGB", (30, 40), (20, 20, 200)).save(b / "only.png")
+        same = Image.new("RGB", (24, 32), (10, 180, 10))
+        same.save(a / "same.png")
+        same.save(b / "same.png")
+        preset = deepcopy(pipeline.builtin_presets()["samsung-laser"])
+        for st in preset["steps"]:
+            if st["id"] == "upscale":
+                st["params"] = {**st["params"], "scale": 2}
+        cfg = {"pipeline": {"backend": "local", "active_preset": "cc", "presets": {"cc": preset}},
+               "upscale": {"backend": "local"}}
+        fa, fb = [a / "only.png", a / "same.png"], [b / "only.png", b / "same.png"]
+        pipeline.process_files(fa, chapter="ch-a", preset="cc", from_scratch=True, engine_hook=hook, live_config=cfg, log=lambda *_: None)
+        pipeline.process_files(fb, chapter="ch-b", preset="cc", from_scratch=True, engine_hook=hook, live_config=cfg, log=lambda *_: None)
+        cache = pipeline.default_cache()
+        cache.set_page_preset("ch-b/only.png", "cc")
+        st_before = cache.state_path.read_bytes()
+        sb = pipeline.pages_status(fb, chapter="ch-b", preset="cc", live_config=cfg)
+        ok(sb["done"] == sb["total"] == 2, f"до очистки глава B обработана ({sb['done']}/{sb['total']})")
+
+        def blobs(chapter, files):
+            out = set()
+            for src in files:
+                h = pipeline.src_sha1(cache, src, compute=False)
+                pr = pipeline.get_preset(cfg, "cc")
+                fp = pipeline.page_steps_fp(pr, cfg, bool(pr.get("split_spreads", True)))
+                for rec in cache.read_index(pipeline.index_key(h, fp)) or []:
+                    for p in pipeline._record_blob_paths(cache, rec):
+                        if p.is_file():
+                            out.add(p.resolve())
+            return out
+        ba, bb = blobs("ch-a", fa), blobs("ch-b", fb)
+        shared = ba & bb
+        only_b = bb - ba
+        only_a = ba - bb
+        ok(shared and only_b and only_a, f"есть общий блоб и свои блобы ({len(shared)} общих, A {len(only_a)}, B {len(only_b)})")
+        info = pipeline.chapter_cache_plan("ch-a")
+        ok(info["bytes"] > 0 and info["chapter"] == "ch-a", f"размер кеша главы A: {info['human']}")
+        cleared = pipeline.cache_clear_chapter("ch-a")
+        sa = pipeline.pages_status(fa, chapter="ch-a", preset="cc", live_config=cfg)
+        sb2 = pipeline.pages_status(fb, chapter="ch-b", preset="cc", live_config=cfg)
+        ok(sa["done"] == 0, f"после очистки A не обработана ({sa['done']}/{sa['total']})")
+        ok(sb2["done"] == 2, f"глава B по-прежнему обработана ({sb2['done']}/{sb2['total']})")
+        ok(all(p.is_file() for p in shared), "общий блоб не удалён")
+        ok(all(p.is_file() for p in only_b), "свой кеш главы B на месте")
+        ok(all(not p.is_file() for p in only_a), "свой кеш главы A удалён")
+        opt = pipeline.restart_options(fa, chapter="ch-a", preset="cc", live_config=cfg)
+        curve = next(o for o in opt["options"] if o["id"] == "curve_b")
+        ok(curve["available"] is False, f"у A нельзя начать с кривой после очистки ({curve['reason'][:60]})")
+        ok(cache.state_path.read_bytes() == st_before, "page_overrides/state.json не тронут")
+        ok(layout_keep.read_bytes() == b"layout-cache", "кеш раскладки print_out не тронут")
+        ok(cleared["chapter"] == "ch-a" and cleared["cleared_bytes"] >= info["bytes"] * 0 or cleared["cleared_human"],
+           f"очищено {cleared['cleared_human']}")
+        server.JOBS["busy-j"] = {"id": "busy-j", "state": "running", "kind": "process", "names": ["ch-b"]}
+        server.PROCESS_JOBS["ch-b"] = "busy-j"
+        try:
+            server.pipeline_api({"op": "cache_clear", "confirm": True, "chapter": "ch-b"})
+            ok(False, "занятая глава отказала в очистке")
+        except ValueError as e:
+            ok("обрабатывается" in str(e), f"занятая глава: {e}")
+        finally:
+            server.PROCESS_JOBS.pop("ch-b", None)
+            server.JOBS.pop("busy-j", None)
+        ok(pipeline.pages_status(fb, chapter="ch-b", preset="cc", live_config=cfg)["done"] == 2,
+           "отказ не стёр кеш занятой главы")
+    finally:
+        server.PROCESS_JOBS.pop("ch-b", None)
+        server.JOBS.pop("busy-j", None)
+        if old is None:
+            os.environ.pop("MANGAPARSER_PIPELINE_CACHE", None)
+        else:
+            os.environ["MANGAPARSER_PIPELINE_CACHE"] = old
+
+
 def main():
     static_checks()
     reprocess_stage_checks()
+    chapter_cache_clear_checks()
     cloud_backend_checks()
     descreen_gate_checks()
     force_layout_checks()

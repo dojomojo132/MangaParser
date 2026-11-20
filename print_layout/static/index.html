@@ -908,7 +908,8 @@ html.lvblur{--cblur:14px}
       <div class="row pipe-ed-bar" title="t458: редактор шагов выбранного пресета и ручная очистка кеша. Автолимиты не включены.">
         <button type="button" class="btn" id="pipeEdBtn" title="Список шагов: вкл/выкл, порядок, параметры. Встроенные пресеты только копируются.">Настроить шаги</button>
         <span class="cnote" id="pipeCacheHint"></span>
-        <button type="button" class="btn" id="pipeCacheClear" title="Удалить кеш конвейера (4× и итог). С подтверждением. Автолимиты не включены.">Очистить кеш</button>
+        <button type="button" class="btn" id="pipeCacheClear" title="Удалить кеш конвейера только открытой главы (4× и итог). С подтверждением.">Очистить кеш</button>
+        <button type="button" class="btn" id="pipeCacheClearAll" title="Отдельно: удалить кеш конвейера всех глав. Раскладка листов не трогается.">Все главы</button>
       </div>
       <div id="pipeEd" class="pipe-ed" hidden>
         <div class="pipe-ed-head">
@@ -2412,23 +2413,41 @@ async function pipeReprint(key,idx){if(!cur||!key)return;
 /* t458: редактор шагов конвейера */
 let PIPE_ED={open:false,dirty:false,id:null,draft:null,catalog:[],builtin:false,_ask:null};
 
+function syncCacheClearBtn(){
+  const b=$('pipeCacheClear'); if(!b)return;
+  b.disabled=!cur;
+  b.title=cur?('Удалить кеш конвейера только главы «'+cur+'» (4× и итог). С подтверждением.'):'Сначала откройте главу';
+}
 function renderPipeCache(c){
   const el=$('pipeCacheHint'); if(!el)return;
+  syncCacheClearBtn();
   c=c||(PIPE&&PIPE.cache);
+  if(!cur){el.textContent='Откройте главу — очистка кеша только для неё';return;}
   if(!c){el.textContent='';return;}
-  el.textContent='Кеш конвейера: '+(c.human||'0 Б')+(c.files!=null?(' · '+c.files+' файл.'):'');
+  el.textContent='Кеш главы «'+cur+'»: '+(c.human||'0 Б')+(c.files!=null?(' · '+c.files+' файл.'):'');
 }
 async function refreshPipeCache(){
-  try{const c=await api('/api/pipeline',{op:'cache_info'});renderPipeCache(c);if(PIPE)PIPE.cache=c;}catch(e){}
+  try{const c=await api('/api/pipeline',cur?{op:'cache_info',chapter:cur}:{op:'cache_info'});renderPipeCache(c);if(PIPE)PIPE.cache=c;}catch(e){}
 }
 async function clearPipeCache(){
-  const c=(PIPE&&PIPE.cache)||{};
-  const sz=c.human?(' ('+c.human+')'):'';
-  const ok=await pipeEdAsk({title:'Очистить кеш конвейера?',
-    message:'Удалить файлы кеша'+sz+'? Страницы 4× и готовые итоги будут посчитаны заново. Автолимиты не включены — это ручная очистка.',
-    okText:'Очистить',danger:true});
+  if(!cur){toast('Сначала откройте главу',true);return}
+  let c={};try{c=await api('/api/pipeline',{op:'cache_info',chapter:cur})}catch(e){toast(e.message,true);return}
+  const ok=await pipeEdAsk({title:'Очистить кеш главы «'+cur+'»?',
+    message:'Будет освобождено '+(c.human||'0 Б')+' — только 4× и готовые итоги этой главы. Общие файлы других глав и раскладка листов не удаляются.',
+    okText:'Очистить главу',danger:true});
   if(!ok)return;
-  try{const r=await api('/api/pipeline',{op:'cache_clear',confirm:true});renderPipeCache(r);toast('Кеш очищен'+(r.cleared_human?': '+r.cleared_human:''));}catch(e){toast(e.message,true)}
+  try{const r=await api('/api/pipeline',{op:'cache_clear',confirm:true,chapter:cur});
+    renderPipeCache({human:r.human,files:0,chapter:cur});toast('Кеш главы «'+cur+'» очищен'+(r.cleared_human?': '+r.cleared_human:''));
+    if(typeof schedProcStatus==='function')schedProcStatus(100);refreshPipeCache();}catch(e){toast(e.message,true)}
+}
+async function clearAllPipeCache(){
+  let c={};try{c=await api('/api/pipeline',{op:'cache_info'})}catch(e){toast(e.message,true);return}
+  const ok=await pipeEdAsk({title:'Очистить кеш всех глав?',
+    message:'Это не очистка текущей главы. Будет удалён весь кеш конвейера ('+(c.human||'0 Б')+') у всех глав. Раскладка листов не трогается.',
+    okText:'Очистить все главы',danger:true});
+  if(!ok)return;
+  try{const r=await api('/api/pipeline',{op:'cache_clear',confirm:true});renderPipeCache(r);toast('Кеш всех глав очищен'+(r.cleared_human?': '+r.cleared_human:''));
+    if(typeof schedProcStatus==='function')schedProcStatus(100);}catch(e){toast(e.message,true)}
 }
 
 function pipeEdAsk({title,message,input,placeholder,value,okText,danger,required}){
@@ -2687,6 +2706,8 @@ async function pipeEdDelete(){
 function bindPipeEditor(){
   if($('pipeEdBtn'))$('pipeEdBtn').onclick=()=>togglePipeEditor();
   if($('pipeCacheClear'))$('pipeCacheClear').onclick=()=>clearPipeCache();
+  if($('pipeCacheClearAll'))$('pipeCacheClearAll').onclick=()=>clearAllPipeCache();
+  syncCacheClearBtn();
   if($('pipeEdAddBtn'))$('pipeEdAddBtn').onclick=()=>pipeAddStep();
   if($('pipeEdSave'))$('pipeEdSave').onclick=()=>pipeEdSave();
   if($('pipeEdSaveAs'))$('pipeEdSaveAs').onclick=()=>pipeEdSaveAs();
@@ -2735,6 +2756,7 @@ function showProcCtrl(job){const pause=$('procPause'),resume=$('procResume'),sto
   const on=!!(job&&job.id);if(pause)pause.hidden=!(on&&!job.paused);if(resume)resume.hidden=!(on&&job.paused);if(stop)stop.hidden=!on;
   if(btn&&on)btn.hidden=true;}
 async function refreshProcStatus(){
+  syncCacheClearBtn();
   const ps=$('procSt'),pb=$('procBtn');
   if(ps&&pb){if(cur){ps.dataset.pst=cur;pb.dataset.proc=cur;pb.dataset.procLabel=($('title')&&$('title').textContent)||cur}else{delete ps.dataset.pst;delete pb.dataset.proc;pb.hidden=true;ps.textContent=''}}
   const els=[...document.querySelectorAll('[data-pst],[data-pst-names]')];
