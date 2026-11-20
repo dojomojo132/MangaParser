@@ -547,13 +547,36 @@ class PipelineCache:
 
     def write_index(self, key: str, records: list, **meta) -> None:
         p = self.index_path(key)
+        owners: set[str] = set()
         if p.is_file():
             try:
-                json.loads(p.read_text(encoding="utf-8"))
+                old = json.loads(p.read_text(encoding="utf-8"))
             except (OSError, ValueError, UnicodeError):
                 jsonstore.keep_broken(p)
-        payload = {**meta, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "records": records}
+                old = None
+            if isinstance(old, dict):
+                owners.update(str(x) for x in (old.get("chapters") or []) if x)
+                for rec in old.get("records") or []:
+                    if isinstance(rec, dict) and rec.get("chapter"):
+                        owners.add(str(rec["chapter"]))
+        for rec in records:
+            if isinstance(rec, dict) and rec.get("chapter"):
+                owners.add(str(rec["chapter"]))
+        payload = {**meta, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "chapters": sorted(owners), "records": records}
         jsonstore.atomic_write_text(p, json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+
+    def index_owners(self, key: str) -> set[str] | None:
+        """Главы, которым принадлежит запись индекса. None — старый файл без списка (считаем общим)."""
+        p = self.index_path(key)
+        if not p.is_file():
+            return set()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        if not isinstance(data, dict) or "chapters" not in data:
+            return None
+        return {str(x) for x in (data.get("chapters") or []) if x}
 
     def clear_page_blobs_only_manifest(self, chapter: str, page_id: str) -> None:
         p = self.page_manifest_path(chapter, page_id)
@@ -1047,7 +1070,9 @@ def restart_options(files: list[Path], *, chapter: str, preset: str | None = Non
                 stages.append(dict(st))
         h = src_sha1(cache, src, compute=False)
         fp = page_steps_fp(pr, cfg, bool(pr.get("split_spreads", True)))
-        if h and cache.read_index(index_key(h, fp)):
+        ikey = index_key(h, fp) if h else ""
+        owners = cache.index_owners(ikey) if h else set()
+        if h and cache.read_index(ikey) and (owners is None or chapter in owners):
             ready_pages += 1
     order = {sid: i for i, sid in enumerate(PAGE_STEPS)}
     stages.sort(key=lambda s: order.get(s["id"], 99))
@@ -1773,9 +1798,10 @@ def page_preset_for(src: Path, chapter: str, preset: str | None, cache: "Pipelin
     return effective_preset(page_key_of(chapter, src.name, src), preset, cache)
 
 
-def pages_status(files: list[Path], *, chapter: str, preset: str | None = None) -> dict:
+def pages_status(files: list[Path], *, chapter: str, preset: str | None = None,
+                 live_config: dict | None = None) -> dict:
     """t468: сколько страниц уже обработано текущим пресетом (с учётом пресетов страниц). Картинки не читает."""
-    cfg = proc_cfg()
+    cfg = proc_cfg(live_config)
     cache = default_cache()
     fps: dict = {}
     total = done = legacy = 0
@@ -1794,7 +1820,11 @@ def pages_status(files: list[Path], *, chapter: str, preset: str | None = None) 
             if name not in fps:
                 fps[name] = page_steps_fp(get_preset(cfg, name), cfg)
             h = src_sha1(cache, src, compute=False)
-            ok = bool(h) and cache.read_index(index_key(h, fps[name])) is not None
+            ikey = index_key(h, fps[name]) if h else ""
+            ok = bool(h) and cache.read_index(ikey) is not None
+            owners = cache.index_owners(ikey) if ok else set()
+            if ok and owners is not None and chapter not in owners:
+                ok = False
         except Exception as e:  # noqa: BLE001
             ok = False
             errors.append(f"{src.name}: {e}")
@@ -3053,30 +3083,6 @@ def delete_user_preset(preset_id: str) -> dict:
     return {"ok": True, "deleted": preset_id}
 
 
-def cache_info() -> dict:
-    root = cache_root()
-    total = 0
-    files = 0
-    if root.is_dir():
-        for dirpath, dirnames, filenames in os.walk(root):
-            # не считаем мусорные tmp part как отдельную проблему, но включаем в размер
-            for name in filenames:
-                p = Path(dirpath) / name
-                try:
-                    total += p.stat().st_size
-                    files += 1
-                except OSError:
-                    pass
-    return {
-        "ok": True,
-        "root": str(root),
-        "bytes": total,
-        "files": files,
-        "human": _human_bytes(total),
-        "exists": root.is_dir(),
-    }
-
-
 def _human_bytes(n: int) -> str:
     x = float(n)
     for unit in ("Б", "КиБ", "МиБ", "ГиБ", "ТиБ"):
@@ -3145,6 +3151,237 @@ def drop_sheet_cache(chapter: str | None = None, out_root: Path | None = None) -
         shutil.move(str(src), str(sink / f"{i:02d}-{src.name}"))
     return {"ok": True, "moved": len(kept_targets), "trash": str(sink), "page_cache_kept": True,
             "kept": list(PAGE_CACHE_KEEP)}
+
+
+_PAGE_BLOB_KINDS = ("descreen", "upscale", "curve_b", "final", "finish")
+
+
+def _safe_chapter_name(chapter: str) -> str:
+    chapter = str(chapter or "").strip()
+    if not chapter or chapter in (".", "..") or chapter != Path(chapter).name:
+        raise ValueError("нужна открытая глава")
+    return chapter
+
+
+def _blob_key(path: Path) -> str:
+    try:
+        return os.path.normcase(str(path.resolve()))
+    except OSError:
+        return os.path.normcase(str(path))
+
+
+def _record_blob_paths(cache: PipelineCache, rec: dict) -> list[Path]:
+    out: list[Path] = []
+    for key in ("final_path", "upscale_path"):
+        raw = rec.get(key)
+        if raw:
+            out.append(Path(raw))
+    for sid, mark in (rec.get("stage_hash") or {}).items():
+        if sid in STAGE_BLOB and mark and mark != "skip":
+            out.append(cache.blob_path(STAGE_BLOB[sid], str(mark)))
+    return out
+
+
+def _is_page_blob(cache: PipelineCache, path: Path) -> bool:
+    try:
+        rel = path.resolve().relative_to((cache.root / "blobs").resolve())
+    except (OSError, ValueError):
+        return False
+    return bool(rel.parts) and rel.parts[0] in _PAGE_BLOB_KINDS
+
+
+def _iter_index_payloads(cache: PipelineCache):
+    root = cache.root / "index"
+    if not root.is_dir():
+        return
+    for p in root.rglob("*.json"):
+        if p.name.startswith("_"):
+            continue
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            yield p, data
+
+
+def _index_owners_of(data: dict) -> set[str]:
+    owners = {str(x) for x in (data.get("chapters") or []) if x}
+    for rec in data.get("records") or []:
+        if isinstance(rec, dict) and rec.get("chapter"):
+            owners.add(str(rec["chapter"]))
+    return owners
+
+
+def chapter_cache_plan(chapter: str) -> dict:
+    """Что удалится у одной главы: её индекс и блобы, на которые больше никто не ссылается."""
+    chapter = _safe_chapter_name(chapter)
+    cache = default_cache()
+    keep: set[str] = set()
+    drop: set[str] = set()
+    index_bytes = 0
+    index_files = 0
+    for path, data in _iter_index_payloads(cache):
+        records = [r for r in (data.get("records") or []) if isinstance(r, dict)]
+        owners = _index_owners_of(data)
+        mine = chapter in owners or any(str(r.get("chapter") or "") == chapter for r in records)
+        if not mine:
+            for rec in records:
+                for b in _record_blob_paths(cache, rec):
+                    keep.add(_blob_key(b))
+            continue
+        others = [r for r in records if str(r.get("chapter") or "") not in ("", chapter)]
+        still = bool(owners - {chapter}) or bool(others)
+        if still:
+            kept_recs = others or records
+            for rec in kept_recs:
+                for b in _record_blob_paths(cache, rec):
+                    keep.add(_blob_key(b))
+            continue
+        try:
+            index_bytes += path.stat().st_size
+        except OSError:
+            pass
+        index_files += 1
+        for rec in records:
+            for b in _record_blob_paths(cache, rec):
+                drop.add(_blob_key(b))
+    extra: list[Path] = []
+    for sub in (cache.root / "pages" / chapter, cache.root / "tmp" / chapter, cache.root / "claims" / chapter):
+        if sub.is_dir():
+            extra.append(sub)
+    claims = cache.root / "claims"
+    if claims.is_dir():
+        token = chapter.replace("\\", "_").replace("/", "__")
+        for p in claims.glob(token + "*.claim"):
+            extra.append(p)
+    blob_bytes = 0
+    blob_files = 0
+    for raw in drop - keep:
+        p = Path(raw)
+        if not _is_page_blob(cache, p) or not p.is_file():
+            continue
+        try:
+            blob_bytes += p.stat().st_size
+        except OSError:
+            continue
+        blob_files += 1
+    extra_bytes = 0
+    for p in extra:
+        if p.is_file():
+            try:
+                extra_bytes += p.stat().st_size
+            except OSError:
+                pass
+        elif p.is_dir():
+            for dirpath, _dirs, names in os.walk(p):
+                for name in names:
+                    try:
+                        extra_bytes += (Path(dirpath) / name).stat().st_size
+                    except OSError:
+                        pass
+    total = index_bytes + blob_bytes + extra_bytes
+    return {
+        "ok": True,
+        "chapter": chapter,
+        "bytes": total,
+        "files": index_files + blob_files + len(extra),
+        "human": _human_bytes(total),
+        "blobs": blob_files,
+        "index_files": index_files,
+    }
+
+
+def cache_info(chapter: str | None = None) -> dict:
+    if chapter:
+        plan = chapter_cache_plan(chapter)
+        return {"ok": True, "chapter": chapter, "bytes": plan["bytes"], "files": plan["files"],
+                "human": plan["human"], "scope": "chapter"}
+    root = cache_root()
+    total = 0
+    files = 0
+    if root.is_dir():
+        for dirpath, dirnames, filenames in os.walk(root):
+            # не считаем мусорные tmp part как отдельную проблему, но включаем в размер
+            for name in filenames:
+                p = Path(dirpath) / name
+                try:
+                    total += p.stat().st_size
+                    files += 1
+                except OSError:
+                    pass
+    return {
+        "ok": True,
+        "root": str(root),
+        "bytes": total,
+        "files": files,
+        "human": _human_bytes(total),
+        "exists": root.is_dir(),
+        "scope": "all",
+    }
+
+
+def cache_clear_chapter(chapter: str) -> dict:
+    """Удалить кеш обработки одной главы. Общие блобы других глав остаются. state.json не трогаем."""
+    chapter = _safe_chapter_name(chapter)
+    cache = default_cache()
+    root = cache.root
+    if root.name != "pipeline" and "pipeline" not in root.parts and not os.environ.get("MANGAPARSER_PIPELINE_CACHE"):
+        raise ValueError(f"отказываюсь чистить необычный путь кеша: {root}")
+    plan = chapter_cache_plan(chapter)
+    keep: set[str] = set()
+    drop: set[str] = set()
+    for path, data in _iter_index_payloads(cache):
+        records = [r for r in (data.get("records") or []) if isinstance(r, dict)]
+        owners = _index_owners_of(data)
+        mine = chapter in owners or any(str(r.get("chapter") or "") == chapter for r in records)
+        if not mine:
+            for rec in records:
+                for b in _record_blob_paths(cache, rec):
+                    keep.add(_blob_key(b))
+            continue
+        others = [r for r in records if str(r.get("chapter") or "") not in ("", chapter)]
+        still = bool(owners - {chapter}) or bool(others)
+        if still:
+            kept = others or records
+            data = dict(data)
+            data["chapters"] = sorted((owners - {chapter}) or {str(r.get("chapter")) for r in kept if r.get("chapter")})
+            data["records"] = kept
+            jsonstore.atomic_write_text(path, json.dumps(data, ensure_ascii=False, default=str) + "\n")
+            for rec in kept:
+                for b in _record_blob_paths(cache, rec):
+                    keep.add(_blob_key(b))
+            continue
+        for rec in records:
+            for b in _record_blob_paths(cache, rec):
+                drop.add(_blob_key(b))
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    removed = 0
+    for raw in drop - keep:
+        p = Path(raw)
+        if not _is_page_blob(cache, p) or not p.is_file():
+            continue
+        try:
+            p.unlink()
+            removed += 1
+        except OSError:
+            pass
+    for sub in (root / "pages" / chapter, root / "tmp" / chapter, root / "claims" / chapter):
+        if sub.is_dir():
+            shutil.rmtree(sub, ignore_errors=True)
+    claims = root / "claims"
+    if claims.is_dir():
+        token = chapter.replace("\\", "_").replace("/", "__")
+        for p in claims.glob(token + "*.claim"):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    return {"ok": True, "chapter": chapter, "cleared_bytes": plan["bytes"], "cleared_human": plan["human"],
+            "blobs_removed": removed, "scope": "chapter"}
 
 
 def cache_clear() -> dict:
@@ -3230,10 +3467,11 @@ def handle_editor_op(body: dict) -> dict:
             raise ValueError("для удаления пресета нужен confirm=true")
         return {**delete_user_preset(body.get("id") or body.get("preset_id")), **editor_state()}
     if op == "cache_info":
-        return cache_info()
+        return cache_info(body.get("chapter") or None)
     if op == "cache_clear":
         if not body.get("confirm"):
             raise ValueError("для очистки кеша нужен confirm=true")
-        info = cache_clear()
+        chapter = str(body.get("chapter") or "").strip()
+        info = cache_clear_chapter(chapter) if chapter else cache_clear()
         return {**info, **editor_state()}
     raise ValueError(f"неизвестный op: {op}")

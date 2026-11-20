@@ -4864,6 +4864,26 @@ def proc_pages(name: str) -> tuple:
     return nm, [p for p in pages if Path(p).name not in (COVER_NAME, BLANK_NAME)]
 
 
+def _chapter_process_busy(name: str) -> bool:
+    if proc_job_of(name):
+        return True
+    for n, jid in PROCESS_JOBS.items():
+        j = JOBS.get(jid)
+        if not j or j.get("state") != "running":
+            continue
+        if n == name or name in (j.get("names") or []):
+            return True
+    return False
+
+
+def _any_process_busy() -> bool:
+    for jid in PROCESS_JOBS.values():
+        j = JOBS.get(jid)
+        if j and j.get("state") == "running":
+            return True
+    return False
+
+
 def proc_job_of(name: str):
     jid = PROCESS_JOBS.get(name)
     j = JOBS.get(jid) if jid else None
@@ -5095,6 +5115,12 @@ def pipeline_api(body: dict | None = None) -> dict:
         "preset_delete", "cache_info", "cache_clear",
     }
     if op in EDITOR_OPS:
+        if op == "cache_clear":
+            chapter = str(body.get("chapter") or "").strip()
+            if chapter and _chapter_process_busy(chapter):
+                raise ValueError(f"глава «{chapter}» сейчас обрабатывается — очистка кеша отменена")
+            if not chapter and _any_process_busy():
+                raise ValueError("идёт обработка — очистка кеша всех глав отменена")
         return pipeline.handle_editor_op(body)
     if op in ("state", "get"):
         st = pipeline.api_state()
