@@ -3443,11 +3443,21 @@ def chapter_cache_clear_checks():
 
 
 def mark_toggle_checks():
-    """Краевые метки реза и разметка сгиба на обороте выключаются отдельно. По умолчанию всё как раньше."""
+    """Краевые метки реза и разметка сгиба на обороте выключаются отдельно.
+
+    Код по умолчанию (ключей нет в config) = как до переключателей: метки, сгиб и проколы на лице и обороте.
+    Живой config.json не должен влиять на эти проверки: флаги задаются явно, а «без ключей» сравнивается
+    с тем же результатом при вырезанных ключах. На старой базе, где полей ещё нет, проверка пропускается
+    без FAIL — deploy.ps1 гоняет этот же файл на коде базы.
+    """
     print("== метки реза и сгиб на обороте")
-    from dataclasses import replace
+    from dataclasses import fields, replace
     from PIL import Image
     from print_layout import layout as L
+    names = {f.name for f in fields(L.Options)}
+    if not {"edge_trim_marks", "fold_line_back", "stitch_holes_back"} <= names or not hasattr(L, "_edge_trim_marks_on"):
+        ok(True, "метки реза и сгиб на обороте: в этом коде настроек ещё нет, пропуск")
+        return
     html = (Path(L.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
     ok('id="edgeTrim"' in html and 'id="foldLineBack"' in html and 'id="stitchBack"' in html,
        "панель: краевые метки, линия сгиба на обороте, точки прокола на обороте")
@@ -3458,8 +3468,12 @@ def mark_toggle_checks():
         Image.new("RGB", (500, 700), col).save(p)
         pages.append(p)
 
+    # Явные умолчания кода, не значения из config.json (на ПК может быть «Срез только снаружи» и т.п.).
+    pinned = dict(fold_lines=True, fold_line_back=True, stitch_holes_back=True,
+                  edge_trim_marks=True, trim_outer_only=False)
+
     def opts(**kw):
-        base = L.apply_size(L.Options(imposition="saddle", size="max_a4", signature_sheets=2, marks="through"))
+        base = L.apply_size(L.Options(imposition="saddle", size="max_a4", signature_sheets=2, marks="through", **pinned))
         return replace(base, **kw) if kw else base
 
     def parts(info):
@@ -3470,29 +3484,63 @@ def mark_toggle_checks():
         fold = [b for k, b in els if k == "line" and abs((b[0] + b[2]) / 2 - cx) < 40 and (b[3] - b[1]) > (b[2] - b[0])]
         return marks, stitch, fold
 
+    def counts(info):
+        m, s, f = parts(info)
+        return len(m), len(s), len(f)
+
     lab = "тетр. 1 · лист 1 из 2"
     _, front = L.render_sheet("t", pages[:2], 1, 2, opts(), sheet_label=lab)
     _, back = L.render_sheet("t", pages[2:], 2, 2, opts(), back_mirror=True, sheet_label=lab)
-    fm, fs, ff = parts(front)
-    bm, bs, bf = parts(back)
-    ok(fm and ff and fs and bm and bf and bs, f"по умолчанию лицо и оборот: метки, сгиб и проколы ({len(fm)}/{len(ff)}/{len(fs)})")
+    fc, bc = counts(front), counts(back)
+    ok(all(fc) and all(bc), f"код по умолчанию, лицо и оборот: метки/проколы/сгиб {fc} и {bc}")
+
+    # Без ключей в config поведение совпадает с явными умолчаниями, даже если в файле они заданы иначе.
+    drop = ("edge_trim_marks", "fold_line_back", "fold_lines", "stitch_holes_back", "trim_outer_only")
+    saved = (L._cfg_layout_safe, L._cfg_layout)
+
+    def _cut(fn):
+        def wrapped(*a, **k):
+            d = dict(fn(*a, **k) or {})
+            for key in drop:
+                d.pop(key, None)
+            return d
+        return wrapped
+
+    bare = L.apply_size(L.Options(imposition="saddle", size="max_a4", signature_sheets=2, marks="through"))
+    try:
+        L._cfg_layout_safe = _cut(saved[0])
+        L._cfg_layout = _cut(saved[1])
+        _, bf = L.render_sheet("t", pages[:2], 1, 2, bare, sheet_label=lab)
+        _, bb = L.render_sheet("t", pages[2:], 2, 2, bare, back_mirror=True, sheet_label=lab)
+    finally:
+        L._cfg_layout_safe, L._cfg_layout = saved
+    ok(counts(bf) == fc and counts(bb) == bc,
+       f"без ключей в config то же, что явные умолчания: {counts(bf)} и {counts(bb)}")
+
+    _, outer = L.render_sheet("t", pages[2:], 2, 2, opts(trim_outer_only=True), back_mirror=True, sheet_label=lab)
+    ok(not parts(outer)[0] and parts(front)[0] and parts(outer)[2],
+       "срез только снаружи задан явно: на обороте краевых меток нет, сгиб есть")
+
     sh, info = L.render_sheet("t", pages[:2], 1, 2, opts(edge_trim_marks=False), sheet_label=lab)
     m, s, f = parts(info)
     ok(not m and f and s, f"без краевых меток: засечек нет, сгиб и проколы есть ({len(m)}/{len(f)}/{len(s)})")
-    prev = sh.resize((800, round(800 * sh.height / sh.width)), Image.LANCZOS)
-    art = Path("/opt/cursor/artifacts")
-    art.mkdir(parents=True, exist_ok=True)
-    prev.save(art / "sheet-no-edge-marks.jpg", quality=85)
+    try:
+        prev = sh.resize((800, round(800 * sh.height / sh.width)), Image.LANCZOS)
+        art = Path("/opt/cursor/artifacts")
+        art.mkdir(parents=True, exist_ok=True)
+        prev.save(art / "sheet-no-edge-marks.jpg", quality=85)
+    except OSError:
+        pass
     _, info = L.render_sheet("t", pages[2:], 2, 2, opts(fold_line_back=False), back_mirror=True, sheet_label=lab)
     _, fr = L.render_sheet("t", pages[:2], 1, 2, opts(fold_line_back=False), sheet_label=lab)
     ok(parts(fr)[2] and not parts(info)[2] and parts(info)[1], "линия сгиба на обороте выключена, на лице есть, точки прокола на обороте остались")
     _, info = L.render_sheet("t", pages[2:], 2, 2, opts(stitch_holes_back=False), back_mirror=True, sheet_label=lab)
     _, fr = L.render_sheet("t", pages[:2], 1, 2, opts(stitch_holes_back=False), sheet_label=lab)
     ok(parts(fr)[1] and not parts(info)[1] and parts(info)[2], "точки прокола на обороте выключены, на лице есть, линия сгиба на обороте осталась")
-    cut = L.apply_size(L.Options(imposition="cut", size="max_a4", marks="through"))
+    cut = L.apply_size(L.Options(imposition="cut", size="max_a4", marks="through", edge_trim_marks=True, fold_lines=True))
     _, info = L.render_sheet("t", pages[:2], 1, 2, replace(cut, edge_trim_marks=False))
     ok(not parts(info)[0] and parts(info)[2], "разрез max_a4: краевых меток нет, линия по центру осталась")
-    std = L.apply_size(L.Options(imposition="saddle", size="standard", signature_sheets=2, marks="corners"))
+    std = L.apply_size(L.Options(imposition="saddle", size="standard", signature_sheets=2, marks="corners", **pinned))
     _, info = L.render_sheet("t", pages[:2], 1, 2, replace(std, edge_trim_marks=False), sheet_label=lab)
     ok(not parts(info)[0] and parts(info)[2], "сшивание стандарт: краевых меток нет, линия сгиба осталась")
 
