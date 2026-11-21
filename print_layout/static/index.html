@@ -988,6 +988,7 @@ html.lvblur{--cblur:14px}
         <select id="marks"><option value="through" selected>сквозные линии + засечки</option><option value="corners">угловые</option><option value="lines">линии по 4 сторонам</option>
           <option value="both">угловые + линии</option><option value="none">без меток</option></select></div>
       <div class="row" title="Пунктир по центру листа в раскладке «под сшивание». Точки прокола не убирает. По умолчанию включено. На уже собранных листах появится после пересборки."><label>Линии сгиба</label><label class="switch"><input type="checkbox" id="foldLines" checked><i></i></label></div>
+      <div class="row" title="Включено (по умолчанию): пунктир сгиба и точки прокола только на первом листе каждой тетради. На лице и обороте этого листа остаются только те линии, которые разрешают переключатели ниже. На листах 2…N разметки сгиба нет. Выключено: сгиб и проколы на каждом листе тетради."><label>Разметка сгиба только на первом листе тетради</label><label class="switch"><input type="checkbox" id="foldFirst" checked><i></i></label></div>
       <div class="row" title="Пунктир сгиба на оборотной стороне. Выключено: линия сгиба только на лице. Лицевая линия (на внешнем листе тетради) не меняется. По умолчанию включено."><label>Линия сгиба на обороте</label><label class="switch"><input type="checkbox" id="foldLineBack" checked><i></i></label></div>
       <div class="row" title="Точки прокола под сшивание на оборотной стороне. Выключено: точки только на лице. По умолчанию включено."><label>Точки прокола на обороте</label><label class="switch"><input type="checkbox" id="stitchBack" checked><i></i></label></div>
       <div class="row" title="Засечки и линии реза сверху, снизу и по бокам. Выключено: краевых меток нет, посередине остаётся только линия сгиба. По умолчанию включено."><label>Краевые метки реза</label><label class="switch"><input type="checkbox" id="edgeTrim" checked><i></i></label></div>
@@ -3828,7 +3829,9 @@ $('lsOpen').onclick=async()=>{let r;try{r=await api('/api/layout-settings')}catc
 async function lineFlagsLoad(){try{const r=await api('/api/layout-settings');
   const f=(r.settings||[]).find(x=>x.key==='fold_lines'),t=(r.settings||[]).find(x=>x.key==='trim_outer_only');
   const fb=(r.settings||[]).find(x=>x.key==='fold_line_back'),sb=(r.settings||[]).find(x=>x.key==='stitch_holes_back'),et=(r.settings||[]).find(x=>x.key==='edge_trim_marks');
+  const ff=(r.settings||[]).find(x=>x.key==='fold_first_sheet_only');
   if($('foldLines')&&document.activeElement!==$('foldLines'))$('foldLines').checked=!f||!!f.value;
+  if($('foldFirst')&&document.activeElement!==$('foldFirst'))$('foldFirst').checked=!ff||!!ff.value;
   if($('trimOuter')&&document.activeElement!==$('trimOuter'))$('trimOuter').checked=!!(t&&t.value);
   if($('foldLineBack')&&document.activeElement!==$('foldLineBack'))$('foldLineBack').checked=!fb||!!fb.value;
   if($('stitchBack')&&document.activeElement!==$('stitchBack'))$('stitchBack').checked=!sb||!!sb.value;
@@ -3836,6 +3839,7 @@ async function lineFlagsLoad(){try{const r=await api('/api/layout-settings');
 }catch(e){}}
 async function lineFlagSave(key,on,onText,offText){try{await api('/api/layout-settings',{values:{[key]:!!on}});toast(on?onText:offText)}catch(e){toast(e.message,true);lineFlagsLoad()}}
 if($('foldLines'))$('foldLines').onchange=()=>lineFlagSave('fold_lines',$('foldLines').checked,'Линии сгиба включены. Пересоберите раскладку.','Линии сгиба выключены. Точки прокола остаются. Пересоберите раскладку.');
+if($('foldFirst'))$('foldFirst').onchange=()=>lineFlagSave('fold_first_sheet_only',$('foldFirst').checked,'Разметка сгиба только на первом листе каждой тетради. Пересоберите раскладку.','Разметка сгиба снова на каждом листе тетради. Пересоберите раскладку.');
 if($('foldLineBack'))$('foldLineBack').onchange=()=>lineFlagSave('fold_line_back',$('foldLineBack').checked,'Линия сгиба на обороте включена. Пересоберите раскладку.','Линия сгиба на обороте выключена. На лице она остаётся. Пересоберите раскладку.');
 if($('stitchBack'))$('stitchBack').onchange=()=>lineFlagSave('stitch_holes_back',$('stitchBack').checked,'Точки прокола на обороте включены. Пересоберите раскладку.','Точки прокола на обороте выключены. На лице они остаются. Пересоберите раскладку.');
 if($('edgeTrim'))$('edgeTrim').onchange=()=>lineFlagSave('edge_trim_marks',$('edgeTrim').checked,'Краевые метки реза включены. Пересоберите раскладку.','Краевые метки реза выключены. Остаётся линия сгиба. Пересоберите раскладку.');

@@ -3471,6 +3471,8 @@ def mark_toggle_checks():
     # Явные умолчания кода, не значения из config.json (на ПК может быть «Срез только снаружи» и т.п.).
     pinned = dict(fold_lines=True, fold_line_back=True, stitch_holes_back=True,
                   edge_trim_marks=True, trim_outer_only=False)
+    if "fold_first_sheet_only" in names:
+        pinned["fold_first_sheet_only"] = True
 
     def opts(**kw):
         base = L.apply_size(L.Options(imposition="saddle", size="max_a4", signature_sheets=2, marks="through", **pinned))
@@ -3495,7 +3497,8 @@ def mark_toggle_checks():
     ok(all(fc) and all(bc), f"код по умолчанию, лицо и оборот: метки/проколы/сгиб {fc} и {bc}")
 
     # Без ключей в config поведение совпадает с явными умолчаниями, даже если в файле они заданы иначе.
-    drop = ("edge_trim_marks", "fold_line_back", "fold_lines", "stitch_holes_back", "trim_outer_only")
+    drop = ("edge_trim_marks", "fold_line_back", "fold_lines", "stitch_holes_back", "trim_outer_only",
+            "fold_first_sheet_only")
     saved = (L._cfg_layout_safe, L._cfg_layout)
 
     def _cut(fn):
@@ -3537,6 +3540,41 @@ def mark_toggle_checks():
     _, info = L.render_sheet("t", pages[2:], 2, 2, opts(stitch_holes_back=False), back_mirror=True, sheet_label=lab)
     _, fr = L.render_sheet("t", pages[:2], 1, 2, opts(stitch_holes_back=False), sheet_label=lab)
     ok(parts(fr)[1] and not parts(info)[1] and parts(info)[2], "точки прокола на обороте выключены, на лице есть, линия сгиба на обороте осталась")
+    if "fold_first_sheet_only" not in names:
+        ok(True, "разметка сгиба только на первом листе: в этом коде ещё нет, пропуск")
+    else:
+        ok('id="foldFirst"' in html and "Разметка сгиба только на первом листе тетради" in html,
+           "панель: разметка сгиба только на первом листе тетради")
+        bad = []
+        for j in range(1, 5):
+            labj = f"тетр. 1 · лист {j} из 4"
+            for back, idx in ((False, 2 * j - 1), (True, 2 * j)):
+                _, info = L.render_sheet("t", pages[:2], idx, 8, opts(signature_sheets=4),
+                                         back_mirror=back, sheet_label=labj)
+                _m, st, fo = parts(info)
+                side = "оборот" if back else "лицо"
+                if j == 1:
+                    if not (fo and st):
+                        bad.append(f"лист 1 {side}: сгиб {len(fo)}, проколы {len(st)}")
+                elif fo or st:
+                    bad.append(f"лист {j} {side}: сгиб {len(fo)}, проколы {len(st)}")
+                elif not _m:
+                    bad.append(f"лист {j} {side}: пропали краевые метки")
+        ok(not bad, "тетрадь из 4 листов: сгиб и проколы только на листе 1" + (f" — {bad[:3]}" if bad else ""))
+        _, info = L.render_sheet("t", pages[:2], 3, 8, opts(signature_sheets=4, fold_first_sheet_only=False),
+                                 sheet_label="тетр. 1 · лист 2 из 4")
+        ok(parts(info)[2] and parts(info)[1], "переключатель выключен: на листе 2 сгиб и проколы снова есть")
+        _, info = L.render_sheet("t", pages[:2], 4, 8, opts(signature_sheets=4, fold_line_back=False),
+                                 back_mirror=True, sheet_label="тетр. 1 · лист 1 из 4")
+        _, fr = L.render_sheet("t", pages[:2], 3, 8, opts(signature_sheets=4, fold_line_back=False),
+                               sheet_label="тетр. 1 · лист 1 из 4")
+        ok(parts(fr)[2] and parts(fr)[1] and not parts(info)[2] and parts(info)[1],
+           "первый лист при выключенном сгибе оборота: на лице сгиб и проколы, на обороте только проколы")
+        std4 = L.apply_size(L.Options(imposition="saddle", size="standard", signature_sheets=4, marks="corners", **pinned))
+        _, s1 = L.render_sheet("t", pages[:2], 1, 8, std4, sheet_label="тетр. 1 · лист 1 из 4")
+        _, s2 = L.render_sheet("t", pages[:2], 3, 8, std4, sheet_label="тетр. 1 · лист 2 из 4")
+        ok(parts(s1)[2] and parts(s1)[1] and not parts(s2)[2] and not parts(s2)[1],
+           "сшивание «стандарт»: сгиб и проколы только на листе 1")
     cut = L.apply_size(L.Options(imposition="cut", size="max_a4", marks="through", edge_trim_marks=True, fold_lines=True))
     _, info = L.render_sheet("t", pages[:2], 1, 2, replace(cut, edge_trim_marks=False))
     ok(not parts(info)[0] and parts(info)[2], "разрез max_a4: краевых меток нет, линия по центру осталась")
