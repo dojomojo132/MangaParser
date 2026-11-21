@@ -3545,11 +3545,71 @@ def mark_toggle_checks():
     ok(not parts(info)[0] and parts(info)[2], "сшивание стандарт: краевых меток нет, линия сгиба осталась")
 
 
+def cover_span_checks():
+    """Высота стороны ограничивает только надпись корешка. Пунктир загиба по умолчанию не на лице.
+    Не читает config.json. На старой базе, где аргументов ещё нет, выходит без FAIL."""
+    print("== высота стороны и пунктир на лице обложки")
+    import inspect
+    from PIL import Image
+    from print_layout import cover_case as cc
+    from print_layout import cover_sheet as cs
+    from print_layout.layout import mm
+    if "text_span_mm" not in inspect.signature(cs.spine_design).parameters or "face_folds" not in inspect.signature(cc.render).parameters:
+        ok(True, "высота стороны и пунктир на лице: в этом коде ещё нет, пропуск")
+        return
+    html = (Path(cs.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    ok('id="cvPanelH"' in html and "Высота стороны, мм" in html and 'id="cvFaceFolds"' in html
+       and "Пунктир сгибов на лицевой стороне" in html,
+       "панель: высота стороны и пунктир сгибов на лицевой стороне")
+    text = "Очень длинное название книги на корешке · Том 12"
+    S, ph = 90, 2400
+    _free, m0 = cs.spine_design(S, ph, text, None)
+    _fit, m1 = cs.spine_design(S, ph, text, None, text_span_mm=80, text_origin_mm=3)
+    limit = mm(3 + 80)
+    ok(m0.get("text") and m1.get("text") and m1["text_y1"] <= limit + 8 and m1["text_y0"] >= mm(3) - 2
+       and m0["text_y1"] > limit + 20,
+       f"надпись от верха блока в 80 мм ({m1.get('text_y0')}..{m1.get('text_y1')}), без высоты — как раньше ({m0.get('text_y0')}..{m0.get('text_y1')})")
+    g0 = cc.geometry(140, 140, 200, 8)
+    ok(abs(g0["board"]["h"] - 206) < 0.1 and abs(g0["board"]["front_w"] - 143) < 0.1,
+       "высота стороны не меняет геометрию крышки")
+    sc = cc.Scale(25.4)
+    fw, fh = sc(g0["board"]["front_w"]), sc(g0["board"]["h"])
+    front = Image.new("RGB", (fw, fh), (220, 30, 30))
+    back = Image.new("RGB", (sc(g0["board"]["back_w"]), fh), (30, 60, 200))
+    spine = Image.new("RGB", (max(1, sc(g0["spine_mm"])), fh), (250, 250, 250))
+    off = cc.render(front, back, spine, g0, dpi=25.4, marks=True)
+    on = cc.render(front, back, spine, g0, dpi=25.4, marks=True, face_folds=True)
+    s1 = next(s for s in g0["sheets"] if s["n"] == 1)
+    front_b = next(b for b in g0["marks"]["boards"] if b["name"] == "front")
+
+    def dark_on_face(im):
+        n = 0
+        x = int(front_b["x0"]) + 2
+        while x < int(front_b["x1"]) - 2:
+            sx, sy = cc.sheet_px(s1, g0, x, g0["turn_mm"], 25.4)
+            if im.getpixel((sx, sy))[0] < 80:
+                n += 1
+            x += 1
+        return n
+
+    spine_x = g0["marks"]["spine_folds"][0]
+    spine_hits = 0
+    yy = g0["turn_mm"] + 2
+    while yy < g0["cut"]["h"] - g0["turn_mm"] - 2:
+        sx, sy = cc.sheet_px(s1, g0, spine_x, yy, 25.4)
+        if off["sheets"][0].getpixel((sx, sy))[0] < 80:
+            spine_hits += 1
+        yy += 1
+    ok(dark_on_face(off["sheets"][0]) == 0 and dark_on_face(on["sheets"][0]) > 10 and spine_hits > 3,
+       f"по умолчанию загиб не на лице (0), с переключателем есть, пунктир корешка остался ({spine_hits})")
+
+
 def main():
     static_checks()
     reprocess_stage_checks()
     chapter_cache_clear_checks()
     mark_toggle_checks()
+    cover_span_checks()
     cloud_backend_checks()
     descreen_gate_checks()
     force_layout_checks()

@@ -1461,6 +1461,8 @@ LAYOUT_SETTINGS = [
     ("cover.panel_w_mm", "Обложка", "Ширина стороны (лицо/оборот), мм", "num", 140.0),
     ("cover.panel_front_w_mm", "Обложка", "Ширина лица, мм", "num", 140.0),
     ("cover.panel_back_w_mm", "Обложка", "Ширина оборота, мм", "num", 140.0),
+    ("cover.panel_h_mm", "Обложка", "Высота стороны для текста корешка, мм (0 — как сейчас)", "num", 0.0),
+    ("cover.case_face_folds", "Обложка", "Пунктир сгибов на лицевой стороне (два листа)", "bool", False),
     ("cover.spine_text_min_mm", "Обложка", "Мин. ширина корешка для текста, мм", "num", 2.0),
     ("cover.spine_font_min_mm", "Обложка", "Мин. кегль текста корешка, мм", "num", 1.1),
     ("cover.spine_inset_min_mm", "Обложка", "Мин. отступ рисунка корешка, мм", "num", 6.0),
@@ -1500,9 +1502,13 @@ def layout_settings_set(values: dict, reset) -> dict:
         typ = spec[k][0]
         if typ == "num":
             v = float(v)
-            _hi = 200 if k in ("cover.panel_w_mm", "cover.panel_front_w_mm", "cover.panel_back_w_mm") else 100
-            if not -50 <= v <= _hi:
-                raise ValueError(f"{k}: вне диапазона")
+            if k == "cover.panel_h_mm":
+                if not 0 <= v <= 300:
+                    raise ValueError("высота стороны: 0..300 мм (0 — как сейчас)")
+            else:
+                _hi = 200 if k in ("cover.panel_w_mm", "cover.panel_front_w_mm", "cover.panel_back_w_mm") else 100
+                if not -50 <= v <= _hi:
+                    raise ValueError(f"{k}: вне диапазона")
         elif typ == "int":
             v = int(v)
         elif typ == "bool":
@@ -3203,7 +3209,7 @@ def marks_summary(plan: dict, marks: dict) -> dict:
 # ---------- «Печать обложки»: свой режим, свои настройки (.cover_settings.json в папке главы) ----------
 _CASE_COVER_KEYS = ("cover_mode", "case_sheet", "case_board_mm", "case_hinge_mm", "case_turn_mm",
                     "case_flap_mm", "case_bleed_mm", "case_margin_mm", "case_kant_mm", "case_flap", "case_split")
-COVER_KEYS = ("gsm", "spine_mm", "front", "spine", "back", "title", "number", "exclude_front", "fold_marks", "margin_mm", "reading", "inner", "spine_dark", "volume", "full_volume", "glue_mm", "side_extra_mm", "side_extra_h_mm", "panel_w_mm", "panel_front_w_mm", "panel_back_w_mm", "panel_fit", "band_style", "band_color", "band_divider", "spine_text") + _CASE_COVER_KEYS
+COVER_KEYS = ("gsm", "spine_mm", "front", "spine", "back", "title", "number", "exclude_front", "fold_marks", "margin_mm", "reading", "inner", "spine_dark", "volume", "full_volume", "glue_mm", "side_extra_mm", "side_extra_h_mm", "panel_w_mm", "panel_front_w_mm", "panel_back_w_mm", "panel_h_mm", "panel_fit", "band_style", "band_color", "band_divider", "spine_text", "case_face_folds") + _CASE_COVER_KEYS
 
 
 def _cover_dir(name: str) -> Path:
@@ -3453,8 +3459,15 @@ def cover_set(name: str, b: dict) -> None:
             if not v:
                 st.pop(k, None)
                 continue
-        elif k in ("exclude_front", "fold_marks", "spine_dark"):
+        elif k in ("exclude_front", "fold_marks", "spine_dark", "case_face_folds"):
             v = bool(v)
+        elif k == "panel_h_mm":
+            v = None if v in (None, "", 0, 0.0, "0") else round(float(v), 2)
+            if v is not None and not 20 <= v <= 300:
+                raise ValueError("высота стороны: 20..300 мм (пусто — как сейчас)")
+            if v is None:
+                st.pop(k, None)
+                continue
         elif k in ("side_extra_mm", "side_extra_h_mm"):
             v = None if v in (None, "") else round(float(v), 2)
             if v is not None and not -10 <= v <= 10:
@@ -3684,7 +3697,8 @@ def bot_assemble(tid: str) -> dict:
                              spine_text_min_mm=float(ci["defaults"].get("spine_text_min_mm", 2.0)),
                              spine_style="design", spine_inset=spine, spine_dark=bool(st.get("spine_dark", True)),  # t330: файл слота - не текст на корешок
                              page_h_px=(pg or {}).get("h_px"), page_w_px=(pg or {}).get("w_px"), page_front_w_px=(pg or {}).get("front_w_px"), page_back_w_px=(pg or {}).get("back_w_px"), panel_fit=(pg or {}).get("panel_fit") or ci["defaults"].get("panel_fit") or "band", band_style=st.get("band_style") or ci["defaults"].get("band_style") or "hatch", band_color=st.get("band_color") or ci["defaults"].get("band_color") or "spine", band_divider=bool(st["band_divider"] if "band_divider" in st else ci["defaults"].get("band_divider", False)),
-                             spine_text=txt if txt else ("" if (sl.get("title_text") or {}).get("text") == "" else spine_label(st)))  # t249
+                             spine_text=txt if txt else ("" if (sl.get("title_text") or {}).get("text") == "" else spine_label(st)),
+                             text_span_mm=_panel_h_mm(st, ci["defaults"]))  # t249
     info["page"] = pg
     od = CFG["out"] / "_bot_assembled" / tid
     od.mkdir(parents=True, exist_ok=True)
@@ -3699,6 +3713,28 @@ def bot_assemble(tid: str) -> dict:
                                                    "spine": str(spine) if spine else "дизайн по умолчанию"}}
     bottasks.save(CFG["out"], t)
     return {"ok": True, "assembled": t["assembled"], "task": bottasks.view(t)}
+
+
+def _panel_h_mm(st, dfl) -> float | None:
+    """Высота стороны для надписи корешка. Пусто и 0 — не задана, надпись как раньше."""
+    for src in (st, dfl):
+        v = (src or {}).get("panel_h_mm")
+        if v in (None, "", 0, 0.0):
+            continue
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            continue
+        if f > 0:
+            return f
+    return None
+
+
+def _case_face_folds(st, dfl) -> bool:
+    """Пунктир загиба/шарнира на лицевой крышке. Нет ключа у главы — берётся глобальная настройка, по умолчанию выкл."""
+    if st is not None and "case_face_folds" in st and st.get("case_face_folds") not in (None, ""):
+        return bool(st.get("case_face_folds"))
+    return bool((dfl or {}).get("case_face_folds", False))
 
 
 def _case_block_mm(pg, front, st, dfl):
@@ -3735,6 +3771,10 @@ def _cover_build_case(name, ci, st, front, back, rtl, pg, style, inset) -> dict:
     opts = opts_from_settings(st)
     fw, bw, bh = _case_block_mm(pg, front, st, ci["defaults"])
     g = geometry(fw, bw, bh, ci["spine_mm"], rtl=rtl, **opts)
+    span = _panel_h_mm(st, ci["defaults"])
+    if span:
+        g["trim_y_mm"] = g["turn_mm"] + float(opts.get("kant_mm") or 0) + span
+    face_folds = _case_face_folds(st, ci["defaults"])
     dpi = int(DPI)
     front_im = Image.open(front) if front else None
     back_im = Image.open(back) if back else None
@@ -3749,8 +3789,9 @@ def _cover_build_case(name, ci, st, front, back, rtl, pg, style, inset) -> dict:
             band_style=st.get("band_style") or ci["defaults"].get("band_style") or "hatch",
             band_color=st.get("band_color") or ci["defaults"].get("band_color") or "spine",
             band_divider=bool(st["band_divider"] if "band_divider" in st else ci["defaults"].get("band_divider", False)),
-            rtl=rtl, bg_art=front_im if style == "front" else None)
-        out = render(f_im, b_im, s_im, g, dpi=dpi, marks=True)
+            rtl=rtl, bg_art=front_im if style == "front" else None,
+            text_span_mm=span, text_origin_mm=float(opts.get("kant_mm") or 0))
+        out = render(f_im, b_im, s_im, g, dpi=dpi, marks=True, face_folds=face_folds)
     finally:
         for im in (front_im, back_im):
             if im is not None:
@@ -3839,7 +3880,8 @@ def cover_build(name: str, imposition: str | None = None) -> dict:
                              float(st.get("margin_mm") or 5), bool(st.get("fold_marks", True)), rtl=rtl,
                              spine_text_min_mm=float(ci["defaults"].get("spine_text_min_mm", 2.0)),
                              spine_style=style, spine_inset=inset, spine_dark=bool(st.get("spine_dark", True)),
-                             page_h_px=(pg or {}).get("h_px"), page_w_px=(pg or {}).get("w_px"), page_front_w_px=(pg or {}).get("front_w_px"), page_back_w_px=(pg or {}).get("back_w_px"), panel_fit=(pg or {}).get("panel_fit") or ci["defaults"].get("panel_fit") or "band", band_style=st.get("band_style") or ci["defaults"].get("band_style") or "hatch", band_color=st.get("band_color") or ci["defaults"].get("band_color") or "spine", band_divider=bool(st["band_divider"] if "band_divider" in st else ci["defaults"].get("band_divider", False)), spine_text=spine_label(st))
+                             page_h_px=(pg or {}).get("h_px"), page_w_px=(pg or {}).get("w_px"), page_front_w_px=(pg or {}).get("front_w_px"), page_back_w_px=(pg or {}).get("back_w_px"), panel_fit=(pg or {}).get("panel_fit") or ci["defaults"].get("panel_fit") or "band", band_style=st.get("band_style") or ci["defaults"].get("band_style") or "hatch", band_color=st.get("band_color") or ci["defaults"].get("band_color") or "spine", band_divider=bool(st["band_divider"] if "band_divider" in st else ci["defaults"].get("band_divider", False)), spine_text=spine_label(st),
+                             text_span_mm=_panel_h_mm(st, ci["defaults"]))
     info["page"] = pg
     od = _cover_dir(name)
     od.mkdir(parents=True, exist_ok=True)
