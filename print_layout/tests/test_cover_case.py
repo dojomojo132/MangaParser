@@ -231,7 +231,7 @@ class RenderTests(unittest.TestCase):
     def test_marks_land_on_the_fold_and_registration(self):
         g = C.geometry(140, 140, 200, 8)
         front, back, spine = self._panels(g)
-        out = C.render(front, back, spine, g, dpi=self.DPI, marks=True)
+        out = C.render(front, back, spine, g, dpi=self.DPI, marks=True, face_folds=True)
         s1 = sheet(g, 1)
         im = out["sheets"][0]
         px = im.load()
@@ -259,6 +259,34 @@ class RenderTests(unittest.TestCase):
         cy = (front_b["y0"] + front_b["y1"]) / 2
         sx, sy = C.sheet_px(s1, g, cx, cy, self.DPI)
         self.assertEqual(im.getpixel((sx, sy)), (220, 30, 30))
+
+    def test_face_folds_off_keeps_spine_and_clears_the_board(self):
+        g = C.geometry(140, 140, 200, 8)
+        front, back, spine = self._panels(g)
+        out = C.render(front, back, spine, g, dpi=self.DPI, marks=True)
+        s1 = sheet(g, 1)
+        im = out["sheets"][0]
+        front_b = next(b for b in g["marks"]["boards"] if b["name"] == "front")
+        y = g["turn_mm"]
+        dark = 0
+        x = int(front_b["x0"]) + 2
+        while x < int(front_b["x1"]) - 2:
+            sx, sy = C.sheet_px(s1, g, x, y, self.DPI)
+            if im.getpixel((sx, sy))[0] < 80:
+                dark += 1
+            x += 1
+        self.assertEqual(dark, 0)
+        # пунктир корешка остаётся
+        spine_x = g["marks"]["spine_folds"][0]
+        if s1["x0"] - 0.05 <= spine_x <= s1["x1"] + 0.05:
+            hits = 0
+            yy = g["turn_mm"] + 2
+            while yy < g["cut"]["h"] - g["turn_mm"] - 2:
+                sx, sy = C.sheet_px(s1, g, spine_x, yy, self.DPI)
+                if im.getpixel((sx, sy))[0] < 40:
+                    hits += 1
+                yy += 1
+            self.assertGreater(hits, 3)
 
     def test_pdf_two_pages_match_sheet(self):
         g = C.geometry(100, 100, 140, 6)

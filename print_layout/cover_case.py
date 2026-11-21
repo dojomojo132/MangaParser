@@ -67,6 +67,7 @@ STYLES = {
     "flap": {"dash": (1.2, 0.8), "width_mm": 0.25, "color": (180, 90, 20)},
     "corner": {"dash": None, "width_mm": 0.2, "color": (0, 0, 0)},
     "seam": {"dash": (2.4, 0.8, 0.4, 0.8), "width_mm": 0.15, "color": (25, 70, 140)},
+    "trim": {"dash": None, "width_mm": 0.15, "color": (90, 90, 90)},
 }
 
 
@@ -550,7 +551,7 @@ def _paint_strip(sheet, spec, g, sc: Scale):
         sheet[y0:y1, x0:x1] = FLAP_STRIP
 
 
-def _draw_marks(im: Image.Image, spec, g, sc: Scale) -> Image.Image:
+def _draw_marks(im: Image.Image, spec, g, sc: Scale, face_folds: bool = False) -> Image.Image:
     arr = np.array(im)
     ov = g["overlap"]
     # лёгкая заливка зоны клапана поверх картинки — саму картинку в artwork не трогаем
@@ -603,20 +604,67 @@ def _draw_marks(im: Image.Image, spec, g, sc: Scale) -> Image.Image:
         seg_line(0, 0, 0, g["cut"]["h"], "cut")
     if spec["x1"] >= g["cut"]["w"] - 0.05:
         seg_line(g["cut"]["w"], 0, g["cut"]["w"], g["cut"]["h"], "cut")
-    # загиб по всей ширине куска и по передним обрезам
-    seg_line(spec["x0"], g["turn_mm"], spec["x1"], g["turn_mm"], "turn_fold")
-    seg_line(spec["x0"], g["cut"]["h"] - g["turn_mm"], spec["x1"], g["cut"]["h"] - g["turn_mm"], "turn_fold")
-    for x in g["marks"]["turn_folds"]["v"]:
-        if covers_x(x):
-            seg_line(x, 0, x, g["cut"]["h"], "turn_fold")
-    # сгибы корешка
+    # загиб. По умолчанию не на лицевой крышке: короткие засечки только в зоне загиба
+    # (бумага, которая уходит за картон). face_folds — прежние линии по всей крышке.
+    turn = g["turn_mm"]
+    cut_w, cut_h = g["cut"]["w"], g["cut"]["h"]
+    side_turn = [(0.0, turn), (cut_w - turn, cut_w)]
+    head_turn = [(0.0, turn), (cut_h - turn, cut_h)]
+
+    def seg_span(xa, ya, xb, yb, key, spans, along):
+        if along == "x":
+            y = ya
+            x0, x1 = sorted((xa, xb))
+            for a, b in spans:
+                lo, hi = max(x0, min(a, b)), min(x1, max(a, b))
+                if hi > lo + 0.05:
+                    seg_line(lo, y, hi, y, key)
+        else:
+            x = xa
+            y0, y1 = sorted((ya, yb))
+            if not covers_x(x):
+                return
+            for a, b in spans:
+                lo, hi = max(y0, min(a, b)), min(y1, max(a, b))
+                if hi > lo + 0.05:
+                    seg_line(x, lo, x, hi, key)
+
+    if face_folds:
+        seg_line(spec["x0"], turn, spec["x1"], turn, "turn_fold")
+        seg_line(spec["x0"], cut_h - turn, spec["x1"], cut_h - turn, "turn_fold")
+        for x in g["marks"]["turn_folds"]["v"]:
+            if covers_x(x):
+                seg_line(x, 0, x, cut_h, "turn_fold")
+    else:
+        tick = min(4.0, turn)
+        short_x = [(0.0, tick), (cut_w - tick, cut_w)]
+        seg_span(spec["x0"], turn, spec["x1"], turn, "turn_fold", short_x, "x")
+        seg_span(spec["x0"], cut_h - turn, spec["x1"], cut_h - turn, "turn_fold", short_x, "x")
+        for x in g["marks"]["turn_folds"]["v"]:
+            seg_span(x, 0, x, cut_h, "turn_fold", head_turn, "y")
+    # сгибы корешка — всегда на всю высоту, и при выключенном пунктире на лице
     for x in g["marks"]["spine_folds"]:
         if covers_x(x) and g["spine_mm"] > 0:
-            seg_line(x, 0, x, g["cut"]["h"], "spine_fold")
-    # край крышки со стороны шарнира (точки)
+            seg_line(x, 0, x, cut_h, "spine_fold")
+    # край крышки со стороны шарнира (точки). На лице — только если включён пунктир.
     for x in g["marks"]["hinge_edges"]:
-        if covers_x(x):
-            seg_line(x, g["turn_mm"], x, g["cut"]["h"] - g["turn_mm"], "board")
+        if not covers_x(x):
+            continue
+        if face_folds:
+            seg_line(x, turn, x, cut_h - turn, "board")
+        else:
+            tick = min(4.0, turn)
+            seg_span(x, turn - tick, x, turn - 0.4, "board", head_turn, "y")
+            seg_span(x, cut_h - turn + 0.4, x, cut_h - turn + tick, "board", head_turn, "y")
+    trim_y = g.get("trim_y_mm")
+    if trim_y:
+        try:
+            ty = float(trim_y)
+        except (TypeError, ValueError):
+            ty = 0.0
+        if 0.5 < ty < cut_h - 0.5:
+            tick = min(4.0, turn)
+            seg_span(0.0, ty, cut_w, ty, "trim", [(0.0, tick), (cut_w - tick, cut_w)], "x")
     # клапан
     if ov["x1"] > ov["x0"]:
         seg_line(ov["x0"], 0, ov["x1"], 0, "flap")
@@ -715,7 +763,7 @@ def _draw_legend(im: Image.Image, spec, g, sc: Scale):
         d.text((x, y + i * lh), line, font=fnt, fill=ink)
 
 
-def render(front, back, spine, geom: dict, dpi: float = 300, marks: bool = True) -> dict:
+def render(front, back, spine, geom: dict, dpi: float = 300, marks: bool = True, face_folds: bool = False) -> dict:
     """Два листа и исходная развёртка. artwork — до меток (для проверки стыковки)."""
     sc = Scale(dpi)
     arr = _spread_array(front, back, spine, geom, sc)
@@ -730,7 +778,7 @@ def render(front, back, spine, geom: dict, dpi: float = 300, marks: bool = True)
         arts.append(Image.fromarray(sheet))
     finals = []
     for spec, art in zip(geom["sheets"], arts):
-        finals.append(_draw_marks(art, spec, geom, sc) if marks else art.copy())
+        finals.append(_draw_marks(art, spec, geom, sc, face_folds=face_folds) if marks else art.copy())
     return {"sheets": finals, "artwork": arts, "spread": spread, "dpi": float(dpi)}
 
 
@@ -765,7 +813,7 @@ def write_pdf(path, sheets, geom: dict) -> None:
 def prepare_panels(front, back, geom: dict, dpi: float, *, spine_text="", spine_dark=True,
                    spine_inset=None, spine_font_min_mm=1.1, spine_inset_min_mm=6.0, seed="",
                    band_style="hatch", band_color="spine", band_divider=False, rtl=False,
-                   bg_art=None):
+                   bg_art=None, text_span_mm=None, text_origin_mm=0.0):
     """Собрать лицо, оборот и корешок в размер крышек. Тот же бортик и корешок, что у обычной обложки."""
     from .cover_sheet import _median_rgb, _place_panel, spine_design
     sc = Scale(dpi)
@@ -778,7 +826,8 @@ def prepare_panels(front, back, geom: dict, dpi: float, *, spine_text="", spine_
     if sw:
         spine_im, meta = spine_design(
             sw, bh, spine_text or "", spine_inset, bool(spine_dark),
-            float(spine_font_min_mm), float(spine_inset_min_mm), seed=seed or "", bg_art=bg_art)
+            float(spine_font_min_mm), float(spine_inset_min_mm), seed=seed or "", bg_art=bg_art,
+            text_span_mm=text_span_mm, text_origin_mm=text_origin_mm)
     spine_col = _median_rgb(spine_im) if spine_im is not None else None
     # LTR: корешок слева у лица и справа у оборота. RTL — наоборот.
     front_im = back_im = None

@@ -16,7 +16,8 @@ from .layout import DPI, SHEET_H, SHEET_W, _font, mm
 COVER_FILE = ".cover_settings.json"
 THICK_DEFAULT = {"80": 0.10, "90": 0.11, "100": 0.12, "120": 0.15, "160": 0.20}
 DEFAULTS = {"gsm": 80, "margin_mm": 5.0, "fold_marks": True, "thickness_mm": THICK_DEFAULT, "spine_text_min_mm": 2.0,
-            "spine_font_min_mm": 1.1, "glue_mm": 5.0, "side_extra_mm": 1.0, "side_extra_h_mm": 0.0, "spine_inset_min_mm": 6.0, "panel_w_mm": 140.0, "panel_front_w_mm": 140.0, "panel_back_w_mm": 140.0, "panel_fit": "band", "band_style": "hatch", "band_color": "spine", "band_divider": False,
+            "spine_font_min_mm": 1.1, "glue_mm": 5.0, "side_extra_mm": 1.0, "side_extra_h_mm": 0.0, "spine_inset_min_mm": 6.0, "panel_w_mm": 140.0, "panel_front_w_mm": 140.0, "panel_back_w_mm": 140.0, "panel_h_mm": 0.0, "panel_fit": "band", "band_style": "hatch", "band_color": "spine", "band_divider": False,
+            "case_face_folds": False,
             "rtl_front": "left"}  # t328 (31.10): LTR - оборот слева, лицо справа; RTL - лицо СЛЕВА, оборот справа (корешок посередине); "right" - старое поведение t281
 SLOTS = ("front", "spine", "back")
 
@@ -213,9 +214,13 @@ def _safe_art(im: Image.Image, w: int, h: int, dim: float = 1.0) -> Image.Image:
 
 
 def spine_design(S: int, ph: int, text: str, inset=None, dark: bool = True, font_min_mm: float = 1.1,
-                 inset_min_mm: float = 6.0, seed: str = "", bg_art: Image.Image | None = None):
+                 inset_min_mm: float = 6.0, seed: str = "", bg_art: Image.Image | None = None,
+                 text_span_mm: float | None = None, text_origin_mm: float = 0.0):
     """Корешок «по умолчанию»: полоса на всю длину, текст вдоль (повёрнут, читается сверху вниз), ВЕСЬ текст целиком (автоуменьшение
     кегля, при нехватке - 2 строки); на широком корешке - ещё узкая вставка сверху (inset: Path | 'gen' | None).
+    text_span_mm: если задана, длина надписи (с отступами) считается от верхнего края блока (text_origin_mm от верха полосы)
+    и не выходит за эту высоту. Кегль уменьшается, чтобы влезть. Картинка корешка и её размер не меняются.
+    Пусто / 0 — прежняя раскладка: надпись по центру всей полосы.
     Загруженная длинная полоса (высота/ширина >= 6) - это готовый корешок, а не вставка: подходит по пропорциям - ставится на всю
     длину (без нашего текста), не подходит - не используется (раньше её центр обрезался в вставку: «…ів · Т…»). -> (RGB S×ph, meta)."""
     bg, fg = ((22, 22, 22), (255, 255, 255)) if dark else ((255, 255, 255), (0, 0, 0))
@@ -254,29 +259,58 @@ def spine_design(S: int, ph: int, text: str, inset=None, dark: bool = True, font
         y_text0 = pad * 2 + ih + pad
         meta.update(inset=True, inset_kind="gen" if inset == "gen" else "file")
     text = (text or "").strip()
+    try:
+        span_mm = float(text_span_mm) if text_span_mm not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        span_mm = 0.0
+    span_on = span_mm > 0
     if text:
-        avail = ph - y_text0 - 2 * mm(3)
+        pad = mm(3)
+        if span_on:
+            origin = max(0, mm(float(text_origin_mm or 0)))
+            y_lo = max(y_text0, origin + pad)
+            y_hi = min(ph - pad, origin + mm(span_mm) - pad)
+            avail = max(mm(4), y_hi - y_lo)
+        else:
+            y_lo, y_hi = y_text0, ph
+            avail = ph - y_text0 - 2 * pad
         lines, fpx = _spine_fit(text, S, avail, mm(font_min_mm))
         if lines is None and y_text0:  # с вставкой текст не влез - вставку убираем, текст важнее
             band = _base(); y_text0 = 0
             meta.update(inset=False, inset_kind=None)
-            lines, fpx = _spine_fit(text, S, ph - 2 * mm(3), mm(font_min_mm))
+            if span_on:
+                y_lo = max(0, mm(float(text_origin_mm or 0)) + pad)
+                y_hi = min(ph - pad, mm(float(text_origin_mm or 0)) + mm(span_mm) - pad)
+                avail = max(mm(4), y_hi - y_lo)
+            else:
+                y_lo, y_hi = 0, ph
+                avail = ph - 2 * pad
+            lines, fpx = _spine_fit(text, S, avail, mm(font_min_mm))
             if lines:
                 meta["warn"] = "Текст корешка длинный: вставка убрана, чтобы он поместился"
         if lines:
             font = _spine_font(fpx)
             n = len(lines)
             cell = (S - 2) // n
+            placed = []
             for k, t in enumerate(lines):  # 1-я строка правее (текст повёрнут по часовой), 2-я левее
                 tb = font.getbbox(t)
                 tw, th = tb[2] - tb[0], tb[3] - tb[1]
                 lay = Image.new("RGBA", (tw + 4, th + 4), (0, 0, 0, 0))
                 ImageDraw.Draw(lay).text((2 - tb[0], 2 - tb[1]), t, font=font, fill=fg)
                 lay = lay.rotate(-90, expand=True)
-                yc = y_text0 + (ph - y_text0 - lay.height) // 2
+                if span_on:
+                    yc = y_lo  # от верхнего края блока, не по центру всей полосы
+                    if yc + lay.height > y_hi:
+                        yc = max(y_lo, y_hi - lay.height)
+                else:
+                    yc = y_text0 + (ph - y_text0 - lay.height) // 2
                 cx = (S - lay.width) // 2 if n == 1 else 1 + (n - 1 - k) * cell + (cell - lay.width) // 2
                 band.paste(lay, (cx, yc), lay)
-            meta.update(text=True, font_px=fpx, font_mm=round(fpx * 25.4 / DPI, 2), lines=n)
+                placed.append((yc, yc + lay.height))
+            meta.update(text=True, font_px=fpx, font_mm=round(fpx * 25.4 / DPI, 2), lines=n,
+                        text_y0=min(a for a, _b in placed), text_y1=max(b for _a, b in placed),
+                        text_span_mm=span_mm if span_on else None)
         else:
             meta["warn"] = (meta.get("warn") or "") + ("; " if meta.get("warn") else "") + \
                 f"Текст корешка не помещается даже самым мелким шрифтом ({font_min_mm} мм): сократите текст или увеличьте толщину"
@@ -486,7 +520,8 @@ def render_cover(front: Path | None, spine: Path | None, back: Path | None, spin
                  spine_text_min_mm: float | None = None, spine_style: str = "design", spine_inset=None,
                  spine_dark: bool = True, page_h_px: int | None = None, page_w_px: int | None = None, spine_text: str | None = None,
                  panel_fit: str = "band", page_front_w_px: int | None = None, page_back_w_px: int | None = None,
-                 band_style: str = "hatch", band_color: str = "spine", band_divider: bool = False):
+                 band_style: str = "hatch", band_color: str = "spine", band_divider: bool = False,
+                 text_span_mm: float | None = None):
     """-> (PIL.Image A4 альбомный 300 dpi, info с геометрией в мм)."""
     W, H = SHEET_W, SHEET_H
     S = max(0, round(spine_mm * DPI / 25.4))
@@ -569,7 +604,8 @@ def render_cover(front: Path | None, spine: Path | None, back: Path | None, spin
         txt = spine_text if spine_text is not None else txt
         spine_im, spine_meta = spine_design(S, ph, txt, spine_inset, spine_dark, float(dfl.get("spine_font_min_mm", 1.1)),
                                         float(dfl.get("spine_inset_min_mm", 6.0)), seed=title + number,
-                                        bg_art=(fim if spine_style == "front" else None))
+                                        bg_art=(fim if spine_style == "front" else None),
+                                        text_span_mm=text_span_mm, text_origin_mm=0)
         if spine_style == "front":
             spine_meta["style"] = "front"  # слот «по лицевой»: фон = палитра лицевой, текст арта не переносится
     spine_col = _median_rgb(spine_im) if spine_im is not None else None
@@ -610,13 +646,21 @@ def render_cover(front: Path | None, spine: Path | None, back: Path | None, spin
             font = _font(fpx)
             tb = font.getbbox(txt)
             tw, th = tb[2] - tb[0], tb[3] - tb[1]
-            while tw > ph - mm(10) and fpx > 10:
+            limit = (mm(float(text_span_mm)) - mm(6)) if text_span_mm else (ph - mm(10))
+            while tw > max(mm(4), limit) and fpx > 10:
                 fpx -= 2; font = _font(fpx); tb = font.getbbox(txt); tw, th = tb[2] - tb[0], tb[3] - tb[1]
             lay = Image.new("RGBA", (tw + 8, th + 8), (0, 0, 0, 0))
             ImageDraw.Draw(lay).text((4 - tb[0], 4 - tb[1]), txt, font=font, fill=(255, 255, 255) if dark else (0, 0, 0),
                                      stroke_width=max(1, fpx // 18), stroke_fill=(0, 0, 0) if dark else (255, 255, 255))
             lay = lay.rotate(-90, expand=True)  # читается сверху вниз (как на корешке)
-            sheet.paste(lay, (sx + (S - lay.width) // 2, y0 + (ph - lay.height) // 2), lay)
+            if text_span_mm:
+                span_px = mm(float(text_span_mm))
+                ty = y0 + mm(3)
+                if ty + lay.height > y0 + span_px - mm(3):
+                    ty = max(y0 + mm(3), y0 + span_px - mm(3) - lay.height)
+            else:
+                ty = y0 + (ph - lay.height) // 2
+            sheet.paste(lay, (sx + (S - lay.width) // 2, ty), lay)
     # тонкая рамка по контуру обложки (под обрез)
     w1 = max(1, mm(0.15))
     d.rectangle([x0 - 1, y0 - 1, x0 + wrap_w, y0 + ph], outline=(170, 170, 170), width=w1)
@@ -631,6 +675,13 @@ def render_cover(front: Path | None, spine: Path | None, back: Path | None, spin
         for y in (y0, y0 + ph):
             for x, sgn in ((x0, -1), (x0 + wrap_w, 1)):
                 _tick(d, x + sgn * off, y, x + sgn * (off + L), y, w, (90, 90, 90))
+    if text_span_mm:
+        # пометка подрезки снизу: только на краю листа, не на картинке и не на корешке
+        y_trim = y0 + mm(float(text_span_mm))
+        if y0 + mm(4) < y_trim < y0 + ph - mm(1):
+            tick = mm(2.5)
+            _tick(d, mm(0.4), y_trim, mm(0.4) + tick, y_trim, max(1, mm(0.15)), (90, 90, 90))
+            _tick(d, W - mm(0.4) - tick, y_trim, W - mm(0.4), y_trim, max(1, mm(0.15)), (90, 90, 90))
     px = lambda v: round(v * 25.4 / DPI, 2)
     info = {"spine_mm": px(S), "panel_mm": [px(pwf), px(ph)], "panel_front_mm": px(pwf), "panel_back_mm": px(pwb), "outer_mm": {"left": px(x0), "right": px(W - x0 - wrap_w),
             "top": px(y0), "bottom": px(H - y0 - ph)}, "spine_x_px": [sx, fx], "sheet_px": [W, H], "ratio": round(ratio, 4),
