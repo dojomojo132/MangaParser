@@ -184,13 +184,13 @@ def build_draft(name: str, source: Path, pages: list, out_dir: Path, opts, label
                 extra_manifest=None) -> dict:
     from .layout import (SHEET_W, SHEET_H, DPI, WEBTOON_RATIO, _font, contact_sheet, page_number_map, _margins,
                          _printable, _dash_line, _paste_rot, CODE_VER, cfg_fp, _draw_corner_numbers, corner_seq_map,
-                         _cfg_corner_numbers)
+                         _cfg_corner_numbers, _edge_trim_marks_on)
     from .pdf import write_pdf
     t0 = time.time()
     variant = getattr(opts, "draft_variant", "spreads")
     S0 = int(getattr(opts, "sig_sheets", 5) or 5)
     holes = max(2, min(9, int(getattr(opts, "stitch_holes", 5) or 5)))
-    trim = bool(getattr(opts, "trim_marks", True))
+    trim = bool(getattr(opts, "trim_marks", True)) and _edge_trim_marks_on(opts)
     paper_mm = float(getattr(opts, "paper_mm", 0.1) or 0.1)  # толщина листа (80 г/м² ≈ 0,1 мм) — для creep
     size = getattr(opts, "size", "max_a4") or "max_a4"
     if size == "book":

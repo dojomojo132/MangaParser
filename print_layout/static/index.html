@@ -986,6 +986,9 @@ html.lvblur{--cblur:14px}
         <select id="marks"><option value="through" selected>сквозные линии + засечки</option><option value="corners">угловые</option><option value="lines">линии по 4 сторонам</option>
           <option value="both">угловые + линии</option><option value="none">без меток</option></select></div>
       <div class="row" title="Пунктир по центру листа в раскладке «под сшивание». Точки прокола не убирает. По умолчанию включено. На уже собранных листах появится после пересборки."><label>Линии сгиба</label><label class="switch"><input type="checkbox" id="foldLines" checked><i></i></label></div>
+      <div class="row" title="Пунктир сгиба на оборотной стороне. Выключено: линия сгиба только на лице. Лицевая линия (на внешнем листе тетради) не меняется. По умолчанию включено."><label>Линия сгиба на обороте</label><label class="switch"><input type="checkbox" id="foldLineBack" checked><i></i></label></div>
+      <div class="row" title="Точки прокола под сшивание на оборотной стороне. Выключено: точки только на лице. По умолчанию включено."><label>Точки прокола на обороте</label><label class="switch"><input type="checkbox" id="stitchBack" checked><i></i></label></div>
+      <div class="row" title="Засечки и линии реза сверху, снизу и по бокам. Выключено: краевых меток нет, посередине остаётся только линия сгиба. По умолчанию включено."><label>Краевые метки реза</label><label class="switch"><input type="checkbox" id="edgeTrim" checked><i></i></label></div>
       <div class="row" title="Только «под сшивание». Включено: линии среза есть на лице внешнего листа каждой тетради и больше нигде. Выключено (по умолчанию): линии среза на каждом листе, как сейчас."><label>Срез только снаружи</label><label class="switch"><input type="checkbox" id="trimOuter"><i></i></label></div>
       <div class="row" title="стандарт — поля 8 мм; максимум A4 — поля до предела MP220 (3–6 мм), зазор 3 мм, номера в зазоре; книжный — 1 страница на сторону A4 книжного под формат книги (бумаги вдвое больше)"><label>Размер страницы</label>
         <select id="psize"><option value="standard">стандарт</option><option value="max_a4" selected>максимум A4</option><option value="book:145x205">книжный 145×205</option><option value="book:a5">книжный A5 148×210</option></select></div>
@@ -3820,11 +3823,18 @@ $('lsOpen').onclick=async()=>{let r;try{r=await api('/api/layout-settings')}catc
   $('lsResetAll').onclick=async()=>{if(!confirm('Сбросить все настройки раскладки к умолчанию? (config.json сохранится в .bak)'))return;await api('/api/layout-settings',{reset:true});toast('Сброшено всё');if(typeof lineFlagsLoad==='function')lineFlagsLoad();$('lsOpen').onclick()}};
 async function lineFlagsLoad(){try{const r=await api('/api/layout-settings');
   const f=(r.settings||[]).find(x=>x.key==='fold_lines'),t=(r.settings||[]).find(x=>x.key==='trim_outer_only');
+  const fb=(r.settings||[]).find(x=>x.key==='fold_line_back'),sb=(r.settings||[]).find(x=>x.key==='stitch_holes_back'),et=(r.settings||[]).find(x=>x.key==='edge_trim_marks');
   if($('foldLines')&&document.activeElement!==$('foldLines'))$('foldLines').checked=!f||!!f.value;
   if($('trimOuter')&&document.activeElement!==$('trimOuter'))$('trimOuter').checked=!!(t&&t.value);
+  if($('foldLineBack')&&document.activeElement!==$('foldLineBack'))$('foldLineBack').checked=!fb||!!fb.value;
+  if($('stitchBack')&&document.activeElement!==$('stitchBack'))$('stitchBack').checked=!sb||!!sb.value;
+  if($('edgeTrim')&&document.activeElement!==$('edgeTrim'))$('edgeTrim').checked=!et||!!et.value;
 }catch(e){}}
 async function lineFlagSave(key,on,onText,offText){try{await api('/api/layout-settings',{values:{[key]:!!on}});toast(on?onText:offText)}catch(e){toast(e.message,true);lineFlagsLoad()}}
 if($('foldLines'))$('foldLines').onchange=()=>lineFlagSave('fold_lines',$('foldLines').checked,'Линии сгиба включены. Пересоберите раскладку.','Линии сгиба выключены. Точки прокола остаются. Пересоберите раскладку.');
+if($('foldLineBack'))$('foldLineBack').onchange=()=>lineFlagSave('fold_line_back',$('foldLineBack').checked,'Линия сгиба на обороте включена. Пересоберите раскладку.','Линия сгиба на обороте выключена. На лице она остаётся. Пересоберите раскладку.');
+if($('stitchBack'))$('stitchBack').onchange=()=>lineFlagSave('stitch_holes_back',$('stitchBack').checked,'Точки прокола на обороте включены. Пересоберите раскладку.','Точки прокола на обороте выключены. На лице они остаются. Пересоберите раскладку.');
+if($('edgeTrim'))$('edgeTrim').onchange=()=>lineFlagSave('edge_trim_marks',$('edgeTrim').checked,'Краевые метки реза включены. Пересоберите раскладку.','Краевые метки реза выключены. Остаётся линия сгиба. Пересоберите раскладку.');
 if($('trimOuter'))$('trimOuter').onchange=()=>lineFlagSave('trim_outer_only',$('trimOuter').checked,'Линии среза только на лице внешнего листа тетради. Пересоберите раскладку.','Линии среза снова на каждом листе. Пересоберите раскладку.');
 lineFlagsLoad();
 </script>

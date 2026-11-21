@@ -3442,10 +3442,66 @@ def chapter_cache_clear_checks():
             os.environ["MANGAPARSER_PIPELINE_CACHE"] = old
 
 
+def mark_toggle_checks():
+    """Краевые метки реза и разметка сгиба на обороте выключаются отдельно. По умолчанию всё как раньше."""
+    print("== метки реза и сгиб на обороте")
+    from dataclasses import replace
+    from PIL import Image
+    from print_layout import layout as L
+    html = (Path(L.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    ok('id="edgeTrim"' in html and 'id="foldLineBack"' in html and 'id="stitchBack"' in html,
+       "панель: краевые метки, линия сгиба на обороте, точки прокола на обороте")
+    tmp = Path(tempfile.mkdtemp(prefix="mp_marks_"))
+    pages = []
+    for i, col in enumerate(((210, 40, 40), (40, 40, 200), (40, 170, 40), (200, 170, 40)), 1):
+        p = tmp / f"{i:03d}.png"
+        Image.new("RGB", (500, 700), col).save(p)
+        pages.append(p)
+
+    def opts(**kw):
+        base = L.apply_size(L.Options(imposition="saddle", size="max_a4", signature_sheets=2, marks="through"))
+        return replace(base, **kw) if kw else base
+
+    def parts(info):
+        els = info["elements"]
+        cx = L.SHEET_W / 2
+        marks = [b for k, b in els if k == "mark"]
+        stitch = [b for k, b in els if k == "stitch"]
+        fold = [b for k, b in els if k == "line" and abs((b[0] + b[2]) / 2 - cx) < 40 and (b[3] - b[1]) > (b[2] - b[0])]
+        return marks, stitch, fold
+
+    lab = "тетр. 1 · лист 1 из 2"
+    _, front = L.render_sheet("t", pages[:2], 1, 2, opts(), sheet_label=lab)
+    _, back = L.render_sheet("t", pages[2:], 2, 2, opts(), back_mirror=True, sheet_label=lab)
+    fm, fs, ff = parts(front)
+    bm, bs, bf = parts(back)
+    ok(fm and ff and fs and bm and bf and bs, f"по умолчанию лицо и оборот: метки, сгиб и проколы ({len(fm)}/{len(ff)}/{len(fs)})")
+    sh, info = L.render_sheet("t", pages[:2], 1, 2, opts(edge_trim_marks=False), sheet_label=lab)
+    m, s, f = parts(info)
+    ok(not m and f and s, f"без краевых меток: засечек нет, сгиб и проколы есть ({len(m)}/{len(f)}/{len(s)})")
+    prev = sh.resize((800, round(800 * sh.height / sh.width)), Image.LANCZOS)
+    art = Path("/opt/cursor/artifacts")
+    art.mkdir(parents=True, exist_ok=True)
+    prev.save(art / "sheet-no-edge-marks.jpg", quality=85)
+    _, info = L.render_sheet("t", pages[2:], 2, 2, opts(fold_line_back=False), back_mirror=True, sheet_label=lab)
+    _, fr = L.render_sheet("t", pages[:2], 1, 2, opts(fold_line_back=False), sheet_label=lab)
+    ok(parts(fr)[2] and not parts(info)[2] and parts(info)[1], "линия сгиба на обороте выключена, на лице есть, точки прокола на обороте остались")
+    _, info = L.render_sheet("t", pages[2:], 2, 2, opts(stitch_holes_back=False), back_mirror=True, sheet_label=lab)
+    _, fr = L.render_sheet("t", pages[:2], 1, 2, opts(stitch_holes_back=False), sheet_label=lab)
+    ok(parts(fr)[1] and not parts(info)[1] and parts(info)[2], "точки прокола на обороте выключены, на лице есть, линия сгиба на обороте осталась")
+    cut = L.apply_size(L.Options(imposition="cut", size="max_a4", marks="through"))
+    _, info = L.render_sheet("t", pages[:2], 1, 2, replace(cut, edge_trim_marks=False))
+    ok(not parts(info)[0] and parts(info)[2], "разрез max_a4: краевых меток нет, линия по центру осталась")
+    std = L.apply_size(L.Options(imposition="saddle", size="standard", signature_sheets=2, marks="corners"))
+    _, info = L.render_sheet("t", pages[:2], 1, 2, replace(std, edge_trim_marks=False), sheet_label=lab)
+    ok(not parts(info)[0] and parts(info)[2], "сшивание стандарт: краевых меток нет, линия сгиба осталась")
+
+
 def main():
     static_checks()
     reprocess_stage_checks()
     chapter_cache_clear_checks()
+    mark_toggle_checks()
     cloud_backend_checks()
     descreen_gate_checks()
     force_layout_checks()

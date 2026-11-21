@@ -1450,7 +1450,9 @@ def render_sheet_pages(
 
     label_rects = [(x, y, bits.shape[1], bits.shape[0], lab) for (x, y, bits, lab) in pastes_bits]
     # если одна страница — всё равно рисуем метки вокруг её ячейки (как t439: правая пустая, но рамка только у левой)
-    deco = render_deco(g, sorted(label_rects, key=lambda r: r[0]), title)  # подпись листа - над левой страницей и при RTL
+    from .layout import _edge_trim_marks_on, _fold_lines_on
+    deco = render_deco(g, sorted(label_rects, key=lambda r: r[0]), title,
+                       edge_trim=_edge_trim_marks_on(None), fold_line=_fold_lines_on(None))
     deco_1 = (np.asarray(deco) > 127).astype(np.uint8) * 255
 
     pdf_params = step_params(preset, "pdf")

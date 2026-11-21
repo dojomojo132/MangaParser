@@ -303,6 +303,8 @@ class Options:
     descreen: bool = False  # t384: screentone melt before scale; sources on disk unchanged
     stitch_holes_back: bool | None = None  # t450: метки прокола и на обороте (None = config layout.stitch_holes_back, по умолч. true)
     fold_lines: bool | None = None  # пунктир сгиба в «под сшивание» (None = config layout.fold_lines, по умолч. true). Точки прокола не трогает.
+    fold_line_back: bool | None = None  # пунктир сгиба на обороте (None = config layout.fold_line_back, по умолч. true). Лицевая линия не трогается.
+    edge_trim_marks: bool | None = None  # краевые метки реза: верх, низ, бока (None = config layout.edge_trim_marks, по умолч. true)
     trim_outer_only: bool | None = None  # линии среза только на лице внешнего листа тетради (None = config layout.trim_outer_only, по умолч. false)
 
 
@@ -574,12 +576,14 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
     inner_ln = max(mm(0.6), min(ln, g // 2 - off - mm(0.3)))
 
     clip = _printable(opts)
+    back_side = bool(rot180 or back_mirror)
     # Срез только на лице внешнего листа (j=1) тетради. Оборот внешнего и все внутренние — без линий среза.
     # По умолчанию выключено: линии среза на каждом листе, как раньше.
-    draw_trim = True
-    if _sewn(opts) and _trim_outer_only(opts):
+    # edge_trim_marks=false убирает все краевые метки (верх, низ, бока). Линия сгиба остаётся.
+    draw_trim = _edge_trim_marks_on(opts)
+    if draw_trim and _sewn(opts) and _trim_outer_only(opts):
         _tno, _j, _sn = _sig_sheet_j(idx, opts, sheet_label)
-        draw_trim = _j == 1 and not (rot180 or back_mirror)
+        draw_trim = _j == 1 and not back_side
 
     def line(kind, x0, y0, x1, y1):
         box = (min(x0, x1), min(y0, y1), max(x0, x1) + 1, max(y0, y1) + 1)
@@ -626,9 +630,9 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
         _through_lines(d, pages_rects, clip, elements, w, skip_v=(GC - GG, GC + GG - w) if glue else ())
     if glue:
         if _sewn(opts):  # сгиб (не резать!) + проколы
-            if _fold_lines_on(opts):
+            if _fold_line_here(opts, back_side):
                 _dash_line(d, "v", GC - w // 2, clip[1], clip[3], w, pages_rects, elements, fill=(150, 150, 150), dash_mm=0.6, per_mm=2.0)
-            if (not (rot180 or back_mirror)) or stitch_holes_back_enabled(opts):
+            if (not back_side) or stitch_holes_back_enabled(opts):
                 _stitch_holes(d, GC, pages_rects, opts, elements)
         else:
             _dash_line(d, "v", GC - w // 2, clip[1], clip[3], w, pages_rects, elements)
@@ -639,9 +643,9 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
         # итоговое сшивание без клея: сгиб посередине между страницами — пунктир + точки прокола, как в черновике
         _rs = sorted(pages_rects, key=lambda r: r[0])
         fcx = (_rs[0][2] + _rs[1][0]) // 2
-        if _fold_lines_on(opts):
+        if _fold_line_here(opts, back_side):
             _dash_line(d, "v", fcx - w // 2, clip[1], clip[3], w, pages_rects, elements, fill=(150, 150, 150), dash_mm=0.6, per_mm=2.0)
-        if (not (rot180 or back_mirror)) or stitch_holes_back_enabled(opts):
+        if (not back_side) or stitch_holes_back_enabled(opts):
             _stitch_holes(d, fcx, pages_rects, opts, elements)
     # t314: НИКАКИХ надписей на внутренних полосах (сгиб/разрез/зазор между страницами) — только линии и метки реза;
     # подписи — на внешних полях (верх: подпись листа и номера, низ: «стр. …»)
@@ -925,6 +929,24 @@ def _opt_flag(opts, name: str, cfg_key: str, default: bool) -> bool:
 def _fold_lines_on(opts) -> bool:
     """Пунктир линии сгиба. По умолчанию включён. Точки прокола от этого не зависят."""
     return _opt_flag(opts, "fold_lines", "fold_lines", True)
+
+
+def _fold_line_back_on(opts) -> bool:
+    """Пунктир сгиба на обороте. По умолчанию включён. Лицевая линия не зависит от этого."""
+    return _opt_flag(opts, "fold_line_back", "fold_line_back", True)
+
+
+def _fold_line_here(opts, back: bool) -> bool:
+    if not _fold_lines_on(opts):
+        return False
+    if back and not _fold_line_back_on(opts):
+        return False
+    return True
+
+
+def _edge_trim_marks_on(opts) -> bool:
+    """Краевые метки реза (верх, низ, бока). По умолчанию включены."""
+    return _opt_flag(opts, "edge_trim_marks", "edge_trim_marks", True)
 
 
 def _trim_outer_only(opts) -> bool:
