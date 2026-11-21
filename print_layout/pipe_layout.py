@@ -320,16 +320,20 @@ def draw_stitch_holes(d, g: Geom, rects, cx: int | None = None, steps=None) -> l
 
 
 def render_deco(g: Geom, labels: list[tuple[int, int, int, int, str]], title: str,
-                stitch_holes: bool = False, stitch_marks_mm=None) -> Image.Image:
+                stitch_holes: bool = False, stitch_marks_mm=None,
+                edge_trim: bool = True, fold_line: bool = True) -> Image.Image:
     """Метки и подписи, L 8 бит. Дальше режутся порогом, в ячейки не входят.
-    t450: stitch_holes=True — точки прокола на сгибе (для saddle / явного запроса)."""
+    t450: stitch_holes=True — точки прокола на сгибе (для saddle / явного запроса).
+    edge_trim=False убирает краевые метки реза. fold_line=False убирает пунктир по центру."""
     rgb = Image.new("RGB", (g.sheet_w, g.sheet_h), (255, 255, 255))
     dr = ImageDraw.Draw(rgb)
     rects = [(x, y, x + w, y + h) for (x, y, w, h, _t) in labels]
     skip_v = (g.gc - g.gg, g.gc + g.gg - g.w_mark)
-    _through_lines(dr, g, rects, skip_v=skip_v)
-    _corner_ticks(dr, g, rects)
-    _dash_line(dr, g, "v", g.gc - g.w_mark // 2, g.clip[1], g.clip[3], g.w_mark, rects, fill=THROUGH_GRAY)
+    if edge_trim:
+        _through_lines(dr, g, rects, skip_v=skip_v)
+        _corner_ticks(dr, g, rects)
+    if fold_line:
+        _dash_line(dr, g, "v", g.gc - g.w_mark // 2, g.clip[1], g.clip[3], g.w_mark, rects, fill=THROUGH_GRAY)
     if stitch_holes:
         # t450: как в saddle — только пунктир сгиба + точки, без боковых пунктиров зоны склейки
         draw_stitch_holes(dr, g, rects, cx=g.gc, steps=stitch_marks_mm)
