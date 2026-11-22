@@ -2488,6 +2488,12 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
         cover_path = out / COVER_NAME
         cover_info["path"] = COVER_NAME
         mode, seq = _sheet_sources(pages, opts, cover_path)
+    spread_stats = {"pairs": 0, "aligned": 0, "blanks": 0, "failed": 0}
+    from .layout import _keep_spread_pairs, align_spread_halves, spread_pair_warnings
+    if _keep_spread_pairs(opts):
+        seq, spread_stats = align_spread_halves(
+            seq, new_labels, mode="sheet", signature_sheets=1, blank_dir=out,
+            reset_wide=bool(getattr(opts, "spreads_alone", False)))
     groups = plan_a4_sheets(seq, recs, opts)
     if mode == "separate" and cover_path is not None:
         groups.insert(0, [_plain_rec(cover_path)])
@@ -2623,6 +2629,7 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
                             f"{name} · {len(new_pages)} стр. · {len(groups)} лист. A4 · pipeline {ch_preset}")
     from . import upscale
     warnings, problems, norm_man = [], [], None
+    warnings.extend(spread_pair_warnings(spread_stats))
     if norm_reports:  # итог нормализации + проверка «все листы одинаковы» по готовым прямоугольникам страниц
         for d_, rects in norm_rects.items():
             b_ = norm_boxes[d_]

@@ -855,6 +855,7 @@ html.lvblur{--cblur:14px}
 <div class="ohint diff" id="legacyHint" style="display:none">Сборка в старом формате (старые метки/размер) <button type="button" id="legacyRebuild" style="margin-left:6px">Пересобрать</button></div>
       <div class="row" title="Обычная: лист = стр. 1-2, оборот 3-4. Под разрез: после разреза пополам половинки идут подряд (1/2, 3/4), оборот печатается повёрнутым на 180°"><label>Раскладка</label>
         <select id="pimpo"><option value="pages" selected>Одиночные страницы (без раскладки)</option><option value="normal">Обычная (1-2 | 3-4)</option><option value="saddle">Под сшивание (тетрадки)</option><option value="fuji">Фудживание (твёрдый переплёт)</option><option value="cut">Под разрез (половинки 1/2, 3/4)</option><option value="draft-saddle">Черновик под сшивание</option></select></div>
+      <div class="row" title="Разрезанный разворот (файлы имя-1 и имя-2) остаётся на одном развороте. Если чётность не та или пара рвётся на краю тетради, перед ней вставляется пустая страница. По умолчанию включено. Книжный формат и черновик «по одной» так не умеют — будет предупреждение."><label>Держать половинки разворота рядом</label><label class="switch"><input type="checkbox" id="keepSpreads" checked><i></i></label></div>
       <div class="ohint" id="fujiHint" style="display:none">Твёрдый переплёт: тетради как у сшивания. Перед первой и после последней страницы — одна пустая страница того же формата. На листе это половина, не целый пустой лист.</div>
       <div class="row" title="итоговое «под сшивание»: бумажных листов в одной тетрадке. Общее значение пишется в config.json"><label>Листов в тетради (по умолчанию)</label><input id="sigDef" class="num" type="number" min="1" max="20" step="1" value="5"></div>
       <div class="row" title="своё значение для этой главы (.print_settings.json в папке главы); «как по умолч.» — брать общее"><label>…для этой главы</label><select id="sigCh" disabled><option value="">как по умолч.</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16">16</option><option value="17">17</option><option value="18">18</option><option value="19">19</option><option value="20">20</option></select></div>
@@ -3830,7 +3831,9 @@ async function lineFlagsLoad(){try{const r=await api('/api/layout-settings');
   const f=(r.settings||[]).find(x=>x.key==='fold_lines'),t=(r.settings||[]).find(x=>x.key==='trim_outer_only');
   const fb=(r.settings||[]).find(x=>x.key==='fold_line_back'),sb=(r.settings||[]).find(x=>x.key==='stitch_holes_back'),et=(r.settings||[]).find(x=>x.key==='edge_trim_marks');
   const ff=(r.settings||[]).find(x=>x.key==='fold_first_sheet_only');
+  const ks=(r.settings||[]).find(x=>x.key==='keep_spread_pairs');
   if($('foldLines')&&document.activeElement!==$('foldLines'))$('foldLines').checked=!f||!!f.value;
+  if($('keepSpreads')&&document.activeElement!==$('keepSpreads'))$('keepSpreads').checked=!ks||!!ks.value;
   if($('foldFirst')&&document.activeElement!==$('foldFirst'))$('foldFirst').checked=!ff||!!ff.value;
   if($('trimOuter')&&document.activeElement!==$('trimOuter'))$('trimOuter').checked=!!(t&&t.value);
   if($('foldLineBack')&&document.activeElement!==$('foldLineBack'))$('foldLineBack').checked=!fb||!!fb.value;
@@ -3838,6 +3841,7 @@ async function lineFlagsLoad(){try{const r=await api('/api/layout-settings');
   if($('edgeTrim')&&document.activeElement!==$('edgeTrim'))$('edgeTrim').checked=!et||!!et.value;
 }catch(e){}}
 async function lineFlagSave(key,on,onText,offText){try{await api('/api/layout-settings',{values:{[key]:!!on}});toast(on?onText:offText)}catch(e){toast(e.message,true);lineFlagsLoad()}}
+if($('keepSpreads'))$('keepSpreads').onchange=()=>lineFlagSave('keep_spread_pairs',$('keepSpreads').checked,'Половинки разворота остаются на одном развороте. Пересоберите раскладку.','Половинки разворота снова кладутся как обычные страницы. Пересоберите раскладку.');
 if($('foldLines'))$('foldLines').onchange=()=>lineFlagSave('fold_lines',$('foldLines').checked,'Линии сгиба включены. Пересоберите раскладку.','Линии сгиба выключены. Точки прокола остаются. Пересоберите раскладку.');
 if($('foldFirst'))$('foldFirst').onchange=()=>lineFlagSave('fold_first_sheet_only',$('foldFirst').checked,'Разметка сгиба только на первом листе каждой тетради. Пересоберите раскладку.','Разметка сгиба снова на каждом листе тетради. Пересоберите раскладку.');
 if($('foldLineBack'))$('foldLineBack').onchange=()=>lineFlagSave('fold_line_back',$('foldLineBack').checked,'Линия сгиба на обороте включена. Пересоберите раскладку.','Линия сгиба на обороте выключена. На лице она остаётся. Пересоберите раскладку.');

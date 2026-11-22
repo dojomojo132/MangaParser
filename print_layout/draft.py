@@ -184,7 +184,8 @@ def build_draft(name: str, source: Path, pages: list, out_dir: Path, opts, label
                 extra_manifest=None) -> dict:
     from .layout import (SHEET_W, SHEET_H, DPI, WEBTOON_RATIO, _font, contact_sheet, page_number_map, _margins,
                          _printable, _dash_line, _paste_rot, CODE_VER, cfg_fp, _draw_corner_numbers, corner_seq_map,
-                         _cfg_corner_numbers, _edge_trim_marks_on)
+                         _cfg_corner_numbers, _edge_trim_marks_on, BLANK_NAME, _keep_spread_pairs,
+                         align_spread_halves, spread_pair_warnings)
     from .pdf import write_pdf
     t0 = time.time()
     variant = getattr(opts, "draft_variant", "spreads")
@@ -201,6 +202,13 @@ def build_draft(name: str, source: Path, pages: list, out_dir: Path, opts, label
     out_dir = Path(out_dir)
     (out_dir / "sheets").mkdir(parents=True, exist_ok=True)
     (out_dir / "previews").mkdir(parents=True, exist_ok=True)
+    # Печатные слоты черновика-разворотов идут парами (2–3, 6–7, …): чётный индекс списка.
+    # «По одной» на развороте одна страница и пустое место — пару половинок туда не поставить.
+    spread_stats = {"pairs": 0, "aligned": 0, "blanks": 0, "failed": 0}
+    if _keep_spread_pairs(opts):
+        pages, spread_stats = align_spread_halves(
+            list(pages), labels, mode="sheet" if variant == "spreads" else "none",
+            signature_sheets=S0, blank_dir=out_dir)
     sizes = []
     for p in pages:
         with Image.open(p) as im:
@@ -210,8 +218,9 @@ def build_draft(name: str, source: Path, pages: list, out_dir: Path, opts, label
     errs = check(units, sheets, rtl)
     if errs:
         raise RuntimeError("схема черновика не прошла проверку складывания: " + "; ".join(errs))
-    pn = page_number_map(pages, labels)
-    seq = corner_seq_map(pages)
+    content_pages = [p for p in pages if Path(p).name != BLANK_NAME]
+    pn = page_number_map(content_pages, labels)
+    seq = corner_seq_map(content_pages)
     corner_on = getattr(opts, "corner_numbers", None) if getattr(opts, "corner_numbers", None) is not None else _cfg_corner_numbers()
     ml, mr, mt, mb = _margins(opts)
     m = max(ml, mr)
@@ -228,6 +237,9 @@ def build_draft(name: str, source: Path, pages: list, out_dir: Path, opts, label
     fnt, fsm = _font(_mm(2.2)), _font(_mm(1.9))
     n_tetr = max(s["tetrad"] for s in sheets)
     meta, pdf_imgs, warnings = [], [], []
+    for msg in spread_pair_warnings(spread_stats):
+        warnings.append(msg)
+        log(f"  {msg}")
     for i, sh in enumerate(sheets, 1):
         if progress:
             progress("layout", i - 1, len(sheets))
@@ -271,8 +283,10 @@ def build_draft(name: str, source: Path, pages: list, out_dir: Path, opts, label
                 prects.append((x, y, x + piece.width, y + piece.height))
                 dgrp.append(pages[u])
                 dsides.append("left" if half == "L" else "right")
+            names[half] = "" if p.name == BLANK_NAME else (labels or {}).get(p, p.name)
+            if p.name == BLANK_NAME or p not in pn:
+                continue
             pre, num = pn[p]
-            names[half] = (labels or {}).get(p, p.name)
             # t314: в отступе у сгиба (maxa4) надписей нет — номер страницы стоит в наружном углу верхнего поля
             if opts.page_numbers and not maxa4:
                 t = f"{pre + ' ' if pre else ''}стр. {num}" + (" (½)" if part else "")

@@ -308,6 +308,7 @@ class Options:
     edge_trim_marks: bool | None = None  # краевые метки реза: верх, низ, бока (None = config layout.edge_trim_marks, по умолч. true)
     trim_outer_only: bool | None = None  # линии среза только на лице внешнего листа тетради (None = config layout.trim_outer_only, по умолч. false)
     frame_white_mm: float | None = None  # белое с обеих сторон шире этого (мм на печати) — рамка, ставить по центру (None = config layout.frame_white_mm, по умолч. 3)
+    keep_spread_pairs: bool | None = None  # половинки разрезанного разворота (-1 и -2) на одном развороте (None = config layout.keep_spread_pairs, по умолч. true)
 
 
 
@@ -336,6 +337,218 @@ def _font(px: int):
             except OSError:
                 pass
     return ImageFont.load_default()
+
+
+_HALF_RE = re.compile(r"^(?P<stem>.+)-(?P<n>[12])$", re.I)
+
+
+def _keep_spread_pairs(opts) -> bool:
+    """Держать половинки разрезанного разворота на одном развороте. По умолчанию включено."""
+    return _opt_flag(opts, "keep_spread_pairs", "keep_spread_pairs", True)
+
+
+def _half_key(path: Path, labels: dict | None):
+    """(глава, основа имени, '1'|'2') или None. Глава — из подписи «гл.N/файл», иначе папка файла."""
+    m = _HALF_RE.match(Path(path).stem)
+    if not m:
+        return None
+    lab = (labels or {}).get(path) or (labels or {}).get(Path(path))
+    if lab and "/" in str(lab):
+        chap = str(lab).rsplit("/", 1)[0]
+    else:
+        chap = str(Path(path).parent)
+    return chap, m.group("stem").casefold(), m.group("n")
+
+
+def _is_half_pair(a: Path, b: Path, labels: dict | None) -> bool:
+    """Соседние файлы «имя-1» и «имя-2» одной главы. Порядок уже чтение: -1 первая (справа при RTL), -2 вторая."""
+    ka, kb = _half_key(a, labels), _half_key(b, labels)
+    return bool(ka and kb and ka[0] == kb[0] and ka[1] == kb[1] and ka[2] == "1" and kb[2] == "2")
+
+
+def _mate_later(pages: list[Path], i: int, labels: dict | None) -> bool:
+    """-1, чья -2 есть дальше по списку, но не следующим файлом: рядом их уже не поставить без перестановки."""
+    k = _half_key(pages[i], labels)
+    if not k or k[2] != "1" or i + 1 >= len(pages):
+        return False
+    nxt = _half_key(pages[i + 1], labels)
+    if nxt and nxt[0] == k[0] and nxt[1] == k[1] and nxt[2] == "2":
+        return False
+    for p in pages[i + 2:]:
+        m = _half_key(p, labels)
+        if m and m[0] == k[0] and m[1] == k[1] and m[2] == "2":
+            return True
+    return False
+
+
+def _page_wide(path: Path) -> bool:
+    if Path(path).name == BLANK_NAME:
+        return False
+    try:
+        with Image.open(path) as im:
+            return im.width > im.height
+    except OSError:
+        return False
+
+
+def _write_spread_blank(dest_dir: Path, sample: Path | None) -> Path:
+    """Белая портретная страница. Широкий образец не копируем: пустая не должна занять разворот целиком."""
+    dest = Path(dest_dir) / BLANK_NAME
+    if not dest.is_file():
+        w, h = 80, 120
+        if sample is not None:
+            try:
+                with Image.open(sample) as im:
+                    w, h = im.size
+            except OSError:
+                pass
+        if w > h:
+            w, h = h, w
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (max(1, int(w)), max(1, int(h))), "white").save(dest)
+    return dest
+
+
+def _sig_spans(n: int, sheets: int) -> list[tuple[int, int]]:
+    """Отрезки страниц тетрадей, как их режет saddle: последняя тетрадь короче, хвост добивается до кратности 4."""
+    S = max(1, int(sheets or 1))
+    if n <= 0:
+        return []
+    n = n + (4 - n % 4) % 4
+    spans, base = [], 0
+    while base < n:
+        sn = min(S, (n - base) // 4)
+        if sn < 1:
+            break
+        spans.append((base, base + 4 * sn))
+        base += 4 * sn
+    return spans
+
+
+def saddle_openings(n: int, signature_sheets: int) -> list[tuple[int, int]]:
+    """Индексы (0-based), которые после сшивания лежат на одном развороте: стр. (2,3), (4,5), … внутри тетради.
+    Последняя страница тетради смотрит на обложку следующей, это не разворот пары."""
+    out = []
+    for a, b in _sig_spans(n, signature_sheets):
+        for j in range(a + 1, b - 1, 2):
+            out.append((j, j + 1))
+    return out
+
+
+def _spread_slot_ok(index: int, mode: str, total: int, sheets: int) -> bool:
+    if mode == "sheet":
+        return index % 2 == 0
+    if mode == "facing":
+        if index % 2 == 0:
+            return False
+        for a, b in _sig_spans(total, sheets):
+            if a <= index < b:
+                return index + 1 < b
+        return False
+    return False
+
+
+def align_spread_halves(pages: list[Path], labels: dict | None = None, *, mode: str = "sheet",
+                        signature_sheets: int = 1, blank_dir: Path | None = None,
+                        reset_wide: bool = False) -> tuple[list[Path], dict]:
+    """Поставить каждую пару «-1»/«-2» на один разворот, вставляя пустые страницы перед ней.
+
+    mode=sheet — обычная, под разрез и черновик-развороты: пара с чётного индекса (одна сторона листа
+    или соседние печатные слоты черновика). mode=facing — тетрадь: нечётный индекс и не через край
+    тетради (разворот (2,3), (4,5), …). mode=none — поставить рядом нельзя (книжный формат, черновик
+    «по одной»): пары только считаются. Файлы не меняем местами: -1 уже первая по чтению.
+    reset_wide — «развороты отдельно»: широкий кадр занимает лист целиком, следующая пара начинает лист.
+    """
+    pages = [Path(p) for p in pages]
+    stats = {"pairs": 0, "aligned": 0, "blanks": 0, "failed": 0}
+    if mode == "none":
+        i = 0
+        while i < len(pages):
+            if i + 1 < len(pages) and _is_half_pair(pages[i], pages[i + 1], labels):
+                stats["pairs"] += 1
+                stats["failed"] += 1
+                i += 2
+            elif _mate_later(pages, i, labels):
+                stats["pairs"] += 1
+                stats["failed"] += 1
+                i += 1
+            else:
+                i += 1
+        return pages, stats
+
+    out: list[Path] = []
+    blank: Path | None = None
+    slot = 0
+    i = 0
+    while i < len(pages):
+        if i + 1 < len(pages) and _is_half_pair(pages[i], pages[i + 1], labels):
+            stats["pairs"] += 1
+            rest = len(pages) - i
+            limit = 4 * max(1, int(signature_sheets or 1)) + 4
+            k = None
+            for cand in range(0, limit):
+                if reset_wide and mode == "sheet":
+                    start = slot + cand
+                    ok_slot = start % 2 == 0
+                else:
+                    start = len(out) + cand
+                    ok_slot = _spread_slot_ok(start, mode, start + rest, signature_sheets)
+                if ok_slot:
+                    k = cand
+                    break
+            if k is None or (k and blank_dir is None):
+                stats["failed"] += 1
+                out.extend((pages[i], pages[i + 1]))
+                slot += 2
+            else:
+                if k:
+                    if blank is None:
+                        blank = _write_spread_blank(blank_dir, pages[i])
+                    out.extend([blank] * k)
+                    stats["blanks"] += k
+                stats["aligned"] += 1
+                out.extend((pages[i], pages[i + 1]))
+                slot += k + 2
+            i += 2
+            continue
+        if _mate_later(pages, i, labels):
+            stats["pairs"] += 1
+            stats["failed"] += 1
+        if reset_wide and mode == "sheet" and _page_wide(pages[i]):
+            out.append(pages[i])
+            slot = 0
+        else:
+            out.append(pages[i])
+            slot += 1
+        i += 1
+    return out, stats
+
+
+def spread_pair_warnings(stats: dict | None) -> list[str]:
+    if not stats or not stats.get("pairs"):
+        return []
+    out = []
+    if stats.get("aligned") or stats.get("blanks"):
+        out.append(f"половинки разворота: рядом {stats.get('aligned', 0)} пар, "
+                   f"вставлено пустых {stats.get('blanks', 0)}")
+    if stats.get("failed"):
+        out.append(f"половинки разворота: не удалось поставить рядом {stats['failed']} пар")
+    return out
+
+
+def _groups_cut(flat: list[Path], labels: dict | None, keep: bool) -> list[list[Path]]:
+    """Под разрез. Без пар — прежняя схема [1|3]/[2|4]. Пара -1/-2 остаётся на одной стороне листа."""
+    groups = []
+    for k in range(0, len(flat), 4):
+        a, b, c, d = flat[k:k + 4]
+        if keep and (_is_half_pair(a, b, labels) or _is_half_pair(c, d, labels)):
+            if _is_half_pair(c, d, labels) and not _is_half_pair(a, b, labels):
+                groups += [[c, d], [a, b]]
+            else:
+                groups += [[a, b], [c, d]]
+        else:
+            groups += [[a, c], [b, d]]
+    return groups
 
 
 def _group(pages: list[Path], opts: Options) -> list[list[Path]]:
@@ -805,7 +1018,7 @@ def _draw_page_numbers(d, group, rects, order, idx, total, opts, pnums, elements
 
     nums = []
     for i, (x0, y0, x1, y1) in enumerate(rects):
-        if group[i].name == COVER_NAME:
+        if group[i].name in (COVER_NAME, BLANK_NAME):
             continue
         pre, n = pnums.get(group[i], (None, None))
         if n is None:
@@ -2344,16 +2557,24 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
         with Image.open(cpath) as im:
             im.resize((600, round(600 * im.height / im.width)), Image.LANCZOS).save(out / "previews" / "cover.jpg", quality=88)
         log(f"  обложка: {cpath} ({opts.cover_style}, {'первая страница' if opts.cover == 'first' else 'отдельный лист'})")
-    if cover_info and opts.cover == "first":
-        groups = _group([out / COVER_NAME] + pages, opts)
-        expected = math.ceil((len(pages) + 1) / 2)
-    elif cover_info:
-        groups = [[out / COVER_NAME]] + _group(pages, opts)
-        expected = 1 + math.ceil(len(pages) / 2)
-    else:
-        groups = _group(pages, opts)
-        expected = math.ceil(len(pages) / 2)
     book = opts.size == "book"
+    keep_pairs = _keep_spread_pairs(opts)
+    spread_stats = {"pairs": 0, "aligned": 0, "blanks": 0, "failed": 0}
+    flow = [out / COVER_NAME] + list(pages) if cover_info and opts.cover == "first" else list(pages)
+    # Тетрадь выравнивается ниже, уже после пустой страницы Фудживания: она сдвигает чётность.
+    if keep_pairs and not _sewn(opts):
+        flow, spread_stats = align_spread_halves(
+            flow, labels, mode="none" if book else "sheet", signature_sheets=1, blank_dir=out,
+            reset_wide=bool(opts.spreads_alone) and not book and opts.imposition != "cut")
+    if cover_info and opts.cover == "first":
+        groups = _group(flow, opts)
+        expected = math.ceil(len(flow) / 2)
+    elif cover_info:
+        groups = [[out / COVER_NAME]] + _group(flow, opts)
+        expected = 1 + math.ceil(len(flow) / 2)
+    else:
+        groups = _group(flow, opts)
+        expected = math.ceil(len(flow) / 2)
     if book:  # одна страница на сторону листа
         groups = [[p] for grp in groups for p in grp]
         expected = len(groups)
@@ -2364,9 +2585,7 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
             with Image.open(flat[-1]) as _im:
                 Image.new("RGB", _im.size, "white").save(out / BLANK_NAME)
             flat += [out / BLANK_NAME] * (4 - len(flat) % 4)
-        groups = []
-        for k in range(0, len(flat), 4):
-            groups += [[flat[k], flat[k + 2]], [flat[k + 1], flat[k + 3]]]
+        groups = _groups_cut(flat, labels, keep_pairs)
         expected = len(groups)
     saddle = _sewn(opts) and not book
     slabels = {}
@@ -2379,6 +2598,11 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
                 with Image.open(flat[-1]) as _im:
                     Image.new("RGB", _im.size, "white").save(blank)
             flat = [blank, *flat, blank]
+        if keep_pairs:
+            flat, st = align_spread_halves(
+                flat, labels, mode="facing", signature_sheets=S, blank_dir=out)
+            for key in spread_stats:
+                spread_stats[key] += st.get(key, 0)
         if len(flat) % 4:
             if not (out / BLANK_NAME).is_file():
                 with Image.open(flat[-1]) as _im:
@@ -2393,6 +2617,9 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
                 slabels[len(groups) - 1] = slabels[len(groups)] = f"тетр. {t} · лист {j} из {sn}"
             base += P
         expected = len(groups)
+    for msg in spread_pair_warnings(spread_stats):
+        warnings.append(msg)
+        log(f"  {msg}")
     if saddle:  # t363: типовая ширина страницы сборки - основа общей ячейки и стандартной линии реза
         opts = replace(opts, std_ratio=std_ratio_of(pages),
                        align_outer=opts.align_outer if opts.align_outer is not None else _cfg_align_outer(),
