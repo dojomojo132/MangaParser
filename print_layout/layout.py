@@ -307,6 +307,7 @@ class Options:
     fold_first_sheet_only: bool | None = None  # сгиб и проколы только на первом листе тетради (None = config layout.fold_first_sheet_only, по умолч. true)
     edge_trim_marks: bool | None = None  # краевые метки реза: верх, низ, бока (None = config layout.edge_trim_marks, по умолч. true)
     trim_outer_only: bool | None = None  # линии среза только на лице внешнего листа тетради (None = config layout.trim_outer_only, по умолч. false)
+    frame_white_mm: float | None = None  # белое с обеих сторон шире этого (мм на печати) — рамка, ставить по центру (None = config layout.frame_white_mm, по умолч. 3)
 
 
 
@@ -481,18 +482,30 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
             m_out, m_in = (wl, wr) if outer_left else (wr, wl)
             m_out, m_in = round(m_out * k), round(m_in * k)
             man = align_shift_mm(opts, names[i]) if wc else 0.0
-            auto = max(0, m_out - mm(pad_mm)) if (not plain and 0 < m_out <= mm(ALIGN_CAP_MM)) else 0
-            a_px = (auto + (mm(abs(man)) * (1 if man >= 0 else -1))) if do_align else 0
-            cell, rep = normalize.normalize_page(src, nbox.page_w, nbox.page_h, "right" if outer_left else "left",
-                                                 white=(wl, wr), outer_shift=a_px, inner_pad=mm(norm["inner_pad_mm"]),
-                                                 max_squeeze=norm["max_squeeze"])
+            left_mm = wl * k * 25.4 / DPI
+            right_mm = wr * k * 25.4 / DPI
+            frame_mm = _frame_white_mm(opts)
+            # Рамка: белое с обеих сторон. Ручной сдвиг важнее и оставляет прежнее выравнивание к обрезу.
+            is_frame = bool(do_align and not plain and abs(man) < 1e-9
+                            and left_mm > frame_mm and right_mm > frame_mm)
+            if is_frame:
+                cell, rep = normalize.center_frame(src, nbox.page_w, nbox.page_h, mm(pad_mm))
+                side_l, side_r = rep.pop("side_white_px")
+                rep["spine_white_px"] = side_r if outer_left else side_l
+                a_px = 0
+            else:
+                auto = max(0, m_out - mm(pad_mm)) if (not plain and 0 < m_out <= mm(ALIGN_CAP_MM)) else 0
+                a_px = (auto + (mm(abs(man)) * (1 if man >= 0 else -1))) if do_align else 0
+                cell, rep = normalize.normalize_page(src, nbox.page_w, nbox.page_h, "right" if outer_left else "left",
+                                                     white=(wl, wr), outer_shift=a_px, inner_pad=mm(norm["inner_pad_mm"]),
+                                                     max_squeeze=norm["max_squeeze"])
             imgs.append(cell)
             if not plain:
                 norm_info.append({"page": names[i], **rep})
             if wc:
                 align_info.append({"page": names[i], "side": "L" if outer_left else "R", "m_out_mm": round(m_out / DPI * 25.4, 2),
                                    "m_in_mm": round(m_in / DPI * 25.4, 2), "shift_mm": round(a_px / DPI * 25.4, 2),
-                                   "manual_mm": man, "scale": rep["scale"]})
+                                   "manual_mm": man, "scale": rep["scale"], "centered": bool(rep.get("centered"))})
                 if rep["cut_out_px"] > mm(ALIGN_WARN_MM):
                     align_warn.append((names[i], f"контент срезан по линии реза снаружи на {rep['cut_out_px'] / DPI * 25.4:.1f} мм (ручной сдвиг больше белого поля)"))
     elif wc:
@@ -509,6 +522,21 @@ def render_sheet(chapter: str, group: list[Path], idx: int, total: int, opts: Op
                 m_out, m_in = (cl, cr) if outer_left else (cr, cl)
                 m_out, m_in = round(m_out * im.width / src.width), round(m_in * im.width / src.width)
             man = align_shift_mm(opts, names[i])
+            src_l, src_r = (0, 0) if plain else content_cols(src)
+            k_src = (im.height / src.height) if src.height else 1.0
+            left_mm = src_l * k_src * 25.4 / DPI
+            right_mm = src_r * k_src * 25.4 / DPI
+            is_frame = bool(do_align and not plain and abs(man) < 1e-9
+                            and left_mm > _frame_white_mm(opts) and right_mm > _frame_white_mm(opts))
+            if is_frame:
+                cell, rep = normalize.center_frame(src, wc, hc, mm(pad_mm))
+                a_px = 0
+                rec = {"page": names[i], "side": "L" if outer_left else "R", "m_out_mm": round(m_out / DPI * 25.4, 2),
+                       "m_in_mm": round(m_in / DPI * 25.4, 2), "shift_mm": 0.0, "manual_mm": man,
+                       "scale": rep["scale"], "centered": True}
+                cells.append(cell)
+                align_info.append(rec)
+                continue
             auto = max(0, m_out - mm(pad_mm)) if (not plain and 0 < m_out <= mm(ALIGN_CAP_MM)) else 0
             a_px = auto + (mm(abs(man)) * (1 if man >= 0 else -1))
             rec = {"page": names[i], "side": "L" if outer_left else "R", "m_out_mm": round(m_out / DPI * 25.4, 2),
@@ -1573,6 +1601,21 @@ def _cfg_align_outer() -> bool:
     return True if val is None else bool(val)
 
 
+def _frame_white_mm(opts) -> float:
+    """Белое с обеих сторон шире этого — рамка страницы, содержимое по центру. Ключа нет — 3 мм."""
+    v = getattr(opts, "frame_white_mm", None) if opts is not None else None
+    if v is None:
+        raw = _cfg_layout_safe().get("frame_white_mm", 3.0)
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            v = 3.0
+    try:
+        return max(0.0, min(30.0, float(v)))
+    except (TypeError, ValueError):
+        return 3.0
+
+
 def _cfg_outer_pad_mm() -> float:
     try:
         val = _cfg_layout().get("outer_pad_mm")
@@ -2495,6 +2538,18 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
         log(f"  лист {i}/{len(groups)}: {', '.join(info['order_left_to_right'])}" + (f"  !! {errs}" if errs else ""))
     if reused_n:
         log(f"  из прежней раскладки {reused_n} лист., заново {len(groups) - reused_n}")
+    if saddle and opts.align_outer:
+        thr_mm = _frame_white_mm(opts)
+        thr_px = mm(thr_mm)
+        centered_n = sum(1 for r in norm_reports if r.get("mode") == "center")
+        still_n = sum(1 for r in norm_reports
+                      if r.get("mode") != "center" and r.get("spine_white_px", 0) > thr_px)
+        if not norm_reports:
+            centered_n = sum(1 for row in (s.get("align") or [] for s in sheets_meta) for a_ in row if a_.get("centered"))
+        if centered_n or still_n:
+            warnings.append(
+                f"рамка страницы: по центру {centered_n} стр.; "
+                f"пустая полоса у корешка больше {thr_mm:.1f} мм ещё у {still_n} стр.")
     if saddle and opts.align_outer and (al_stat["shifted"] or al_stat["scaled"]):
         warnings.append(f"выравнивание по внешнему краю: сдвинуто страниц {al_stat['shifted']} (до {al_stat['max_shift']:.1f} мм), "
                         f"уменьшено {al_stat['scaled']} (шире типовой страницы)")
