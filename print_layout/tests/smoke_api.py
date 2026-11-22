@@ -49,6 +49,25 @@ def ok(cond, what):
     return cond
 
 
+def pin_layout(**kw):
+    """Флаги, которые иначе читаются из config.json. deploy.ps1 копирует живой файл в worktree."""
+    base = dict(
+        edge_trim_marks=True,
+        trim_outer_only=False,
+        fold_lines=True,
+        fold_line_back=True,
+        stitch_holes_back=True,
+        fold_first_sheet_only=True,
+        frame_white_mm=3.0,
+        corner_numbers=True,
+        glue_mm=5.0,
+        mark_len_mm=2.2,
+        mark_offset_mm=0.8,
+    )
+    base.update(kw)
+    return base
+
+
 def static_checks():
     print("== статика")
     files = sorted(PKG.glob("*.py")) + sorted((PKG / "sources").glob("*.py"))
@@ -1187,7 +1206,7 @@ def outer_labels_checks(tmp: Path):
                 for rtl in (False, True):
                     for kw in ({}, {"rot180": True}, {"back_mirror": True}):
                         for grp in (ps[:2], [blank, ps[0]]):
-                            o = L.apply_size(L.Options(size=size, imposition=imp, marks=marks, rtl=rtl), quiet)
+                            o = L.apply_size(L.Options(size=size, imposition=imp, marks=marks, rtl=rtl, **pin_layout()), quiet)
                             sh, info = L.render_sheet("c", grp, 1, 2, o, pnums=pn, seq=seq, **kw)
                             n += 1
                             tag = (size, imp, marks, rtl, tuple(kw), grp[0].name)
@@ -1207,14 +1226,14 @@ def outer_labels_checks(tmp: Path):
                                 bad.append((tag, "узкое верхнее поле"))
     ok(not bad, f"{n} раскладок (standard/max_a4 x normal/cut/saddle x лицо/оборот x rtl x метки): номера в углу, ничего на внутренних полосах"
        + (f" — ошибки: {bad[:3]}" if bad else ""))
-    o = L.apply_size(L.Options(size="max_a4", imposition="saddle"), quiet)
+    o = L.apply_size(L.Options(size="max_a4", imposition="saddle", **pin_layout()), quiet)
     sh, info = L.render_sheet("c", ps[:2], 1, 2, o, pnums=pn, seq=seq)
     rs = sorted(info["page_rects_px"])
     bt = [b for k, b in info["elements"] if k == "caption" and b[1] >= rs[0][3]]
     ok(any(b[0] >= rs[0][0] + L.mm(8.9) and b[2] < rs[0][2] + 2000 for b in bt), "max_a4: «стр. …» на нижнем внешнем поле (не в зазоре)")
     ok(not [b for k, b in info["elements"] if k in ("caption", "sheet_number") and rs[0][2] - 5 < b[2] and b[0] < rs[1][0] + 5 and b[2] - b[0] < 2 * L.mm(6) and b[0] > rs[0][2] - 5], "max_a4: вертикальных подписей в зазоре нет")
     for bf in ("145x205", "a5"):
-        ob = L.apply_size(L.Options(size="book", book_format=bf), quiet)
+        ob = L.apply_size(L.Options(size="book", book_format=bf, **pin_layout()), quiet)
         res = []
         for i in (1, 2):
             shb, ib = L.render_book_sheet("c", [ps[i - 1]], i, 4, ob, pnums=pn, seq=seq)
@@ -1238,7 +1257,7 @@ def outer_labels_checks(tmp: Path):
         for p in ps:
             Image.new("RGB", (900, 1280), (210, 210, 210)).save(dch / p.name)
         man = L.build_chapter(dch, dd / "out", L.Options(
-            size=size, imposition="draft-saddle", corner_numbers=True, page_numbers=True, margin_mm=8), log=quiet)
+            size=size, imposition="draft-saddle", page_numbers=True, margin_mm=8, **pin_layout()), log=quiet)
         sheets = sorted((dd / "out").rglob("*_draft01_A4.png"))
         ok(bool(sheets), f"черновик {size}: собран")
         if sheets:
@@ -1701,7 +1720,7 @@ def align_outer_checks(tmp: Path, api, server, a):
     D = mk("D.png", (900, 1280), 0, (0, 0, 0))      # тёмная
     SP = mk("SP.png", (1800, 1100), 0, (120, 120, 120))  # разворот
     ratio = 900 / 1280
-    base = L.apply_size(L.Options(imposition="saddle", size="max_a4", std_ratio=ratio, align_outer=True, outer_pad_mm=0.5, frame_white_mm=3.0), lambda *a_, **k_: None)
+    base = L.apply_size(L.Options(imposition="saddle", size="max_a4", std_ratio=ratio, align_outer=True, outer_pad_mm=0.5, **pin_layout()), lambda *a_, **k_: None)
     pad = L.mm(0.5)
 
     def margins(sh, info):
@@ -1792,7 +1811,7 @@ def align_outer_checks(tmp: Path, api, server, a):
        "выравнивание: пустая добивка не сдвигается, сосед с рамкой по центру ячейки")
     # сборка целиком: превью с линией реза, печатный лист без неё, предупреждения в manifest, ключ кеша
     out = tmp / "align_out"
-    man = L.build_chapter(d, out, _rep(L.Options(imposition="saddle", size="max_a4", signature_sheets=1), align_outer=None), log=lambda *a_, **k_: None,
+    man = L.build_chapter(d, out, _rep(L.Options(imposition="saddle", size="max_a4", signature_sheets=1, **pin_layout()), align_outer=None), log=lambda *a_, **k_: None,
                           pages=[A, B, C, D], name="al")
     o = man["options"]
     ok(o["align_outer"] is True and o["std_ratio"] and abs(o["std_ratio"] - 0.7031) < 0.01, f"сборка: align_outer=True по умолчанию, std_ratio={o['std_ratio']}")
@@ -1803,7 +1822,7 @@ def align_outer_checks(tmp: Path, api, server, a):
     r_, g_, b_ = png.split()
     ok(ImageChops.subtract(r_, g_).getextrema()[1] <= 10, "печатный лист: красной линии нет (только в превью)")
     ok(any("выравнивание по внешнему краю" in w for w in man["warnings"]), "manifest: итог выравнивания в предупреждениях")
-    man2 = L.build_chapter(d, out, L.Options(imposition="saddle", size="max_a4", signature_sheets=1, align_outer=False), log=lambda *a_, **k_: None,
+    man2 = L.build_chapter(d, out, L.Options(imposition="saddle", size="max_a4", signature_sheets=1, align_outer=False, **pin_layout()), log=lambda *a_, **k_: None,
                            pages=[A, B, C, D], name="al2")
     ok(man2["options"]["align_outer"] is False and any("нормализация страниц" in w and "уменьшено целиком" in w for w in man2["warnings"])
        and man2["normalize"]["uniform"], "сборка: align_outer=False - страница шире формата уменьшена, итог нормализации в предупреждениях")
@@ -1864,7 +1883,7 @@ def frame_center_checks(tmp: Path):
     outer = page("outer.png", 40, 0)      # белое только снаружи, когда страница слева
     bleed = page("bleed.png", 0, 0)
     opts = L.apply_size(L.Options(imposition="saddle", size="max_a4", std_ratio=900 / 1280,
-                                  align_outer=True, outer_pad_mm=0.5, frame_white_mm=3.0,
+                                  align_outer=True, outer_pad_mm=0.5, **pin_layout(),
                                   signature_sheets=1), lambda *a, **k: None)
     norm = normalize.settings(True)
 
@@ -1897,7 +1916,7 @@ def frame_center_checks(tmp: Path):
        "сборка: предупреждение, сколько страниц по центру и у скольких полоса у корешка шире порога")
     # картинка до (порог выше рамки — старый сдвиг) и после
     before_opts = L.apply_size(L.Options(imposition="saddle", size="max_a4", std_ratio=900 / 1280,
-                                         align_outer=True, outer_pad_mm=0.5, frame_white_mm=30.0,
+                                         align_outer=True, outer_pad_mm=0.5, **pin_layout(frame_white_mm=30.0),
                                          signature_sheets=1), lambda *a, **k: None)
     old, old_info = L.render_sheet("c", [both, bleed], 1, 1, before_opts, norm=norm)
 
@@ -1936,7 +1955,7 @@ def corner_numbers_checks(tmp: Path):
         ps.append(p)
     blank = d / L.BLANK_NAME
     Image.new("RGB", (900, 1280), "white").save(blank)
-    opts = L.apply_size(L.Options(), lambda *a, **k: None)
+    opts = L.apply_size(L.Options(**pin_layout()), lambda *a, **k: None)
     pn = L.page_number_map(ps, None)
     seq = {p: i + 1 for i, p in enumerate(ps)}
     sh, info = L.render_sheet("c", ps[:2], 1, 2, opts, pnums=pn, seq=seq)
@@ -2787,7 +2806,7 @@ def label_size_checks(tmp: Path):
             for kw in ({}, {"rot180": True}, {"back_mirror": True}):
                 for first in (1, 139, 1001):
                     seq = {p: i + first for i, p in enumerate(ps)}
-                    o = L.apply_size(L.Options(size=size, imposition=imp, rtl=rtl), quiet)
+                    o = L.apply_size(L.Options(size=size, imposition=imp, rtl=rtl, **pin_layout()), quiet)
                     bare = _rep(o, corner_numbers=False, sheet_number=False, page_numbers=False, feed_arrow=False, side_marks=False, caption=False)
                     sh, info = L.render_sheet("c", ps[:2], 1, 2, o, pnums=pn, seq=seq, **kw)
                     sh0, info0 = L.render_sheet("c", ps[:2], 1, 2, bare, pnums=pn, seq=seq, **kw)
@@ -2822,7 +2841,7 @@ def label_size_checks(tmp: Path):
     ok(not bad, f"{n} раскладок (standard/max_a4 x normal/cut/saddle x rtl x лицо/оборот x номера 1/139/1001): страницы на месте (0 px), "
        f"метки в поле, цифры {{>=2,3 / 3,2 мм}} и не выше {L.LABEL_MAX_MM} мм" + (f" — ошибки: {bad[:3]}" if bad else ""))
     # размеры: крупнее прежних (прежние: цифра 2,12 мм в «максимум A4», подпись листа 2,1–2,4 мм)
-    o = L.apply_size(L.Options(size="max_a4"), quiet)
+    o = L.apply_size(L.Options(size="max_a4", **pin_layout()), quiet)
     sh, info = L.render_sheet("c", ps[:2], 1, 2, o, pnums=pn, seq={p: i + 1 for i, p in enumerate(ps)})
     rs = sorted(info["page_rects_px"])
     top, bot = min(r[1] for r in rs), max(r[3] for r in rs)
@@ -2843,13 +2862,13 @@ def label_size_checks(tmp: Path):
     try:
         for rtl in (False, True):
             got.clear()
-            o = L.apply_size(L.Options(size="max_a4", rtl=rtl), quiet)
+            o = L.apply_size(L.Options(size="max_a4", rtl=rtl, **pin_layout()), quiet)
             sh, info = L.render_sheet("c", ps[:2], 1, 2, o, pnums=pn, seq={p: i + 1 for i, p in enumerate(ps)})
             ok(bool(got) and got[-1] == info["order_left_to_right"], f"«стр. a, b» внизу в порядке слева направо (rtl={rtl}): {got[-1:] } == {info['order_left_to_right']}")
     finally:
         L._num_text = orig
     # книжный: метки крупнее, не заходят на страницу
-    ob = L.apply_size(L.Options(size="book"), quiet)
+    ob = L.apply_size(L.Options(size="book", **pin_layout()), quiet)
     shb, ib = L.render_book_sheet("c", [ps[0]], 1, 2, ob, pnums=pn, seq={ps[0]: 1})
     r = ib["page_rects_px"][0]
     cb = [b for k, b in ib["elements"] if k == "caption" and b[3] <= r[1]]
@@ -2969,7 +2988,7 @@ def t372_flank_dark(root_mod=None):
     from PIL import Image
     src = sorted(p for p in REAL_IN.iterdir() if p.is_dir() and len(L.list_pages(p)) >= 4)[0]
     with tempfile.TemporaryDirectory() as td:
-        o = L.Options(imposition="saddle", marks="through", size="max_a4")
+        o = L.Options(imposition="saddle", marks="through", size="max_a4", **pin_layout())
         man = L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=L.list_pages(src)[:4], name="t372")
         f = sorted((Path(td) / "t372" / "sheets").glob("*"))[0]
         im = Image.open(f).convert("L"); W, H = im.size; px = im.load(); cx = W // 2
@@ -3022,10 +3041,8 @@ def t371_checks():
         p = src / f"{i:03d}.png"
         Image.new("RGB", (900, 1280), (210, 210, 210)).save(p)
         pages.append(p)
-    flags = dict(marks="through", size="max_a4", signature_sheets=2, margin_mm=8,
-                 fold_lines=True, fold_line_back=True, stitch_holes_back=True,
-                 fold_first_sheet_only=True, align_outer=False, corner_numbers=False,
-                 page_numbers=False, frame_white_mm=3.0)
+    flags = pin_layout(marks="through", size="max_a4", signature_sheets=2, margin_mm=8,
+                       align_outer=False, corner_numbers=False, page_numbers=False)
 
     def ticks_above(im, rects):
         """Короткие засечки над верхней кромкой, у центра, но не сама линия сгиба."""
@@ -3604,8 +3621,7 @@ def mark_toggle_checks():
         pages.append(p)
 
     # Явные умолчания кода, не значения из config.json (на ПК может быть «Срез только снаружи» и т.п.).
-    pinned = dict(fold_lines=True, fold_line_back=True, stitch_holes_back=True,
-                  edge_trim_marks=True, trim_outer_only=False)
+    pinned = pin_layout()
     if "fold_first_sheet_only" in names:
         pinned["fold_first_sheet_only"] = True
 
