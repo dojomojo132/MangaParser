@@ -1237,14 +1237,19 @@ def outer_labels_checks(tmp: Path):
         dch.mkdir(parents=True, exist_ok=True)
         for p in ps:
             Image.new("RGB", (900, 1280), (210, 210, 210)).save(dch / p.name)
-        man = L.build_chapter(dch, dd / "out", L.Options(size=size, imposition="draft-saddle"), log=quiet)
+        man = L.build_chapter(dch, dd / "out", L.Options(
+            size=size, imposition="draft-saddle", corner_numbers=True, page_numbers=True, margin_mm=8), log=quiet)
         sheets = sorted((dd / "out").rglob("*_draft01_A4.png"))
         ok(bool(sheets), f"черновик {size}: собран")
         if sheets:
             im = Image.open(sheets[0]).convert("L")
-            strip = im.crop((0, 0, im.width, L.mm(7)))
+            ml, _mr, mt, _mb = (man.get("size") or {}).get("margins_mm") or [8, 8, 8, 8]
+            # номер стоит у наружного угла страницы, не у кромки листа: поле берётся из сборки, не из фиксированных 8 мм
+            x0, x1 = L.mm(max(0, ml - 3)), L.mm(ml + 14)
+            y1 = max(L.mm(4), L.mm(mt + 1))
+            strip = im.crop((x0, 0, min(im.width, x1), min(im.height, y1)))
             dark = [x for x in range(0, strip.width, 2) if strip.crop((x, 0, x + 2, strip.height)).getextrema()[0] < 120]
-            ok(bool(dark) and min(dark) < L.mm(8), f"черновик {size}: номер страницы в верхнем наружном углу")
+            ok(bool(dark), f"черновик {size}: номер страницы в верхнем наружном углу (поле {ml} мм)")
 
 
 def flip_guard_checks(api, server, out, a, b):
@@ -3006,28 +3011,60 @@ def t372_checks():
 
 
 def t371_checks():
-    """t371: в saddle у центра (сгиб) нет коротких меток реза; в normal они остаются."""
+    """t371: в saddle у центра (сгиб) нет коротких меток реза; в normal они остаются.
+    Синтетические страницы и явные флаги: не живая глава и не config.
+    Первый лист тетради — со сгибом и проколами; второй — без них (fold_first_sheet_only)."""
     from print_layout import layout as L
     from PIL import Image
-    src = sorted(p for p in REAL_IN.iterdir() if p.is_dir() and len(L.list_pages(p)) >= 4)[0]
+    src = Path(tempfile.mkdtemp(prefix="mp_t371_"))
+    pages = []
+    for i in range(1, 9):
+        p = src / f"{i:03d}.png"
+        Image.new("RGB", (900, 1280), (210, 210, 210)).save(p)
+        pages.append(p)
+    flags = dict(marks="through", size="max_a4", signature_sheets=2, margin_mm=8,
+                 fold_lines=True, fold_line_back=True, stitch_holes_back=True,
+                 fold_first_sheet_only=True, align_outer=False, corner_numbers=False,
+                 page_numbers=False, frame_white_mm=3.0)
+
+    def ticks_above(im, rects):
+        """Короткие засечки над верхней кромкой, у центра, но не сама линия сгиба."""
+        px = im.load()
+        cx = im.width // 2
+        top = min(r[1] for r in rects)
+        dark = 0
+        for y in range(max(0, top - L.mm(4)), top):
+            for x in range(cx - L.mm(6), cx + L.mm(6)):
+                if 0 <= x < im.width and abs(x - cx) > L.mm(0.8) and px[x, y] < 40:
+                    dark += 1
+        return dark
+
+    def parts(info):
+        els = info["elements"]
+        cx = L.SHEET_W / 2
+        stitch = sum(1 for k, _b in els if k == "stitch")
+        # линия сгиба — по центру листа; сквозные линии реза у кромок страницы дальше зазора
+        fold = sum(1 for k, b in els if k == "line" and abs((b[0] + b[2]) / 2 - cx) < 12 and (b[3] - b[1]) > (b[2] - b[0]))
+        return stitch, fold
+
     res = {}
     for imp in ("saddle", "normal"):
         with tempfile.TemporaryDirectory() as td:
-            o = L.Options(imposition=imp, marks="through", size="max_a4")
-            man = L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=L.list_pages(src)[:4], name="t371")
-            f = sorted((Path(td) / "t371" / "sheets").glob("*"))[0]
-            im = Image.open(f).convert("L"); W, H = im.size; px = im.load()
-            cx = W // 2; band = range(cx - L.mm(6), cx + L.mm(6))
-            # короткие метки над верхней кромкой страниц: тёмные пиксели в полосе у центра, на поле выше страниц
-            # (сама страница на вылет доходит до своей кромки у сгиба - это не метка)
-            top = min(r[1] for r in man["sheet_list"][0]["page_rects_px"])
-            dark = 0
-            for y in range(L.mm(1), min(L.mm(10), top)):
-                for x in band:
-                    if x != cx and abs(x - cx) > L.mm(0.8) and px[x, y] < 40:
-                        dark += 1
-            res[imp] = dark
-    ok(res["saddle"] == 0 and res["normal"] > 0, f"t371: у сгиба saddle коротких меток нет (тёмных px у центра сверху: saddle={res['saddle']}, normal={res['normal']})")
+            o = L.Options(imposition=imp, **flags)
+            man = L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=pages, name="t371")
+            f = Path(td) / "t371" / "sheets" / "t371_sheet01_A4.png"
+            im = Image.open(f).convert("L")
+            res[imp] = ticks_above(im, man["sheet_list"][0]["page_rects_px"])
+    ok(res["saddle"] == 0 and res["normal"] > 0,
+       f"t371: у сгиба saddle коротких меток нет (тёмных px у центра сверху: saddle={res['saddle']}, normal={res['normal']})")
+    o = L.Options(imposition="saddle", **flags)
+    lab1, lab2 = "тетр. 1 · лист 1 из 2", "тетр. 1 · лист 2 из 2"
+    _, first = L.render_sheet("t371", pages[:2], 1, 4, o, sheet_label=lab1)
+    _, second = L.render_sheet("t371", pages[4:6], 3, 4, o, sheet_label=lab2)
+    s1, f1 = parts(first)
+    s2, f2 = parts(second)
+    ok(s1 and f1 and not s2 and not f2,
+       f"t371: сгиб и проколы только на листе 1 ({s1}/{f1}), на листе 2 нет ({s2}/{f2})")
 
 
 def force_layout_checks():
