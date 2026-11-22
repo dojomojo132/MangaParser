@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import math
 import statistics
 from dataclasses import dataclass
 from pathlib import Path
@@ -233,6 +234,50 @@ def normalize_page(im: Image.Image, box_w: int, box_h: int, inner: str, *, white
         "image_rect": (x, y, x + out_w, y + out_h),
     }
     return cell, report
+
+
+def center_frame(im: Image.Image, box_w: int, box_h: int, keep_px: int,
+                 resample=Image.LANCZOS) -> tuple[Image.Image, dict]:
+    """Белая рамка с обеих сторон: срезать боковое белое, оставить keep_px, поставить по центру ячейки.
+
+    Масштаб не выше подгонки по высоте. Столбцы и строки с рисунком не режутся.
+    side_white_px — (слева, справа) от содержимого до краёв ячейки."""
+    if im.mode not in ("L", "RGB"):
+        im = im.convert("RGB")
+    w, h = im.size
+    wl, wr = white_cols(im)
+    s = box_h / h if h else 1.0
+    keep_src = (keep_px / s) if s else 0.0
+    x0 = max(0, min(wl, int(math.floor(wl - keep_src))))
+    x1 = min(w, max(w - wr, int(math.ceil((w - wr) + keep_src))))
+    if x1 <= x0:
+        x0, x1 = 0, w
+    crop_w = x1 - x0
+    sx = s if crop_w * s <= box_w + 0.5 else (box_w / crop_w)
+    out_w = max(1, min(box_w, int(round(crop_w * sx))))
+    out_h = max(1, min(box_h, int(round(h * sx))))
+    part = im.resize((out_w, out_h), resample, box=(x0, 0, x1, h))
+    cell = Image.new(im.mode, (box_w, box_h), 255 if im.mode == "L" else (255, 255, 255))
+    x = (box_w - out_w) // 2
+    y = (box_h - out_h) // 2
+    cell.paste(part, (x, y))
+    scale_x = out_w / crop_w if crop_w else 1.0
+    content_left = x + (wl - x0) * scale_x
+    content_right = x + ((w - wr) - x0) * scale_x
+    left_white = max(0, int(round(content_left)))
+    right_white = max(0, int(round(box_w - content_right)))
+    return cell, {
+        "mode": "center",
+        "scale": round(out_h / box_h, 4) if box_h else 1.0,
+        "squeeze": 1.0,
+        "crop_in_px": 0,
+        "spine_white_px": 0,
+        "shift_px": 0,
+        "cut_out_px": 0,
+        "image_rect": (x, y, x + out_w, y + out_h),
+        "side_white_px": (left_white, right_white),
+        "centered": True,
+    }
 
 
 def report_mm(report: dict, dpi: int) -> dict:

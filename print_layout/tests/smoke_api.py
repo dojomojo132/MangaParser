@@ -1147,6 +1147,7 @@ def run(tmp: Path):
     outer_labels_checks(tmp)
     label_size_checks(tmp)
     align_outer_checks(tmp, api, server, a)
+    frame_center_checks(tmp)
     t371_checks()
     t372_checks()
     t376_checks(api)
@@ -1695,7 +1696,7 @@ def align_outer_checks(tmp: Path, api, server, a):
     D = mk("D.png", (900, 1280), 0, (0, 0, 0))      # тёмная
     SP = mk("SP.png", (1800, 1100), 0, (120, 120, 120))  # разворот
     ratio = 900 / 1280
-    base = L.apply_size(L.Options(imposition="saddle", size="max_a4", std_ratio=ratio, align_outer=True, outer_pad_mm=0.5), lambda *a_, **k_: None)
+    base = L.apply_size(L.Options(imposition="saddle", size="max_a4", std_ratio=ratio, align_outer=True, outer_pad_mm=0.5, frame_white_mm=3.0), lambda *a_, **k_: None)
     pad = L.mm(0.5)
 
     def margins(sh, info):
@@ -1705,19 +1706,32 @@ def align_outer_checks(tmp: Path, api, server, a):
             cl, cr = L.content_cols(sh.crop(r))
             out.append(cl if k == 0 else cr)  # внешняя сторона: слева у левой, справа у правой
         return rs, out
+
+    def both(sh, info):
+        rs = sorted(info["page_rects_px"], key=lambda r: r[0])
+        return rs, [L.content_cols(sh.crop(r)) for r in rs]
+
+    def symmetric(pair):
+        return abs(pair[0] - pair[1]) <= L.mm(1)
+
     sh, inf = L.render_sheet("c", [A, B], 1, 2, base)
-    rs, mo = margins(sh, inf)
-    ok(abs(mo[0] - pad) <= 3 and mo[1] <= 3, f"выравнивание: страница с рамкой слева - отступ контента от реза {mo[0] / L.mm(1):.2f} мм (норма 0,5), на вылет {mo[1] / L.mm(1):.2f} мм")
+    rs, sides = both(sh, inf)
+    mo = [sides[0][0], sides[1][1]]
+    ok(symmetric(sides[0]) and min(sides[0]) > L.mm(2) and mo[1] <= 3,
+       f"рамка с обеих сторон по центру: {sides[0][0] / L.mm(1):.1f}|{sides[0][1] / L.mm(1):.1f} мм, сосед на вылет {mo[1] / L.mm(1):.2f} мм")
     ok(rs[0][2] - rs[0][0] == rs[1][2] - rs[1][0] and "align" in inf and inf["std_cell_w_px"] == rs[0][2] - rs[0][0], "выравнивание: обе страницы в общей ячейке стандартной ширины")
     ok(not inf["align_warn"] and not L.check_sheet(inf, base), "выравнивание: предупреждений нет, проверка листа ок")
     sh, inf = L.render_sheet("c", [B, A], 1, 2, base)
-    rs, mo = margins(sh, inf)
-    ok(abs(mo[1] - pad) <= 3 and mo[0] <= 3, f"выравнивание: рамка справа - отступ {mo[1] / L.mm(1):.2f} мм у внешнего (правого) края")
-    # оба оборота: одинаковый внешний отступ
+    rs, sides = both(sh, inf)
+    ok(symmetric(sides[1]) and min(sides[1]) > L.mm(2) and sides[0][0] <= 3,
+       f"рамка справа по центру: {sides[1][0] / L.mm(1):.1f}|{sides[1][1] / L.mm(1):.1f} мм, сосед слева на вылет")
+    # оба оборота: рамка остаётся симметричной внутри своей ячейки, страница на вылет — у края
     for kw, what in (({"rot180": True}, "rot180"), ({"back_mirror": True}, "back_mirror")):
         sh2, inf2 = L.render_sheet("c", [A, B], 2, 2, base, **kw)
-        rs2, mo2 = margins(sh2, inf2)
-        ok(min(mo2) <= 3 and abs(max(mo2) - pad) <= 3, f"выравнивание: оборот {what}: внешние отступы {[round(x / L.mm(1), 2) for x in mo2]} мм")
+        _rs2, sides2 = both(sh2, inf2)
+        sym = [p for p in sides2 if symmetric(p) and min(p) > L.mm(2)]
+        bleed = [p for p in sides2 if min(p) <= 3]
+        ok(len(sym) == 1 and len(bleed) == 1, f"выравнивание: оборот {what}: рамка по центру, страница на вылет у края")
     # выключено: белая рамка остаётся, но шире типовой стандартной линии контент помечается
     off = _rep(base, align_outer=False)
     sh, inf = L.render_sheet("c", [A, B], 1, 2, off)
@@ -1733,7 +1747,9 @@ def align_outer_checks(tmp: Path, api, server, a):
     rec = [x for x in inf["align"] if x["page"] == "C.png"][0]
     ok(rs[0][2] - rs[0][0] == inf["std_cell_w_px"] and 0.9 < rec["scale"] < 1.0 and not inf["align_warn"] and mo[0] <= 3,
        f"выравнивание: шире типовой - вписана в ячейку (масштаб {rec['scale']}), контент до самого реза, предупреждений нет")
-    ok(abs(mo[1] - pad) <= 3, "выравнивание: сосед с рамкой при этом тоже на отступе 0,5 мм")
+    _rs, sides = both(sh, inf)
+    ok(symmetric(sides[1]) and min(sides[1]) > L.mm(2),
+       f"сосед с рамкой с обеих сторон стоит по центру ({sides[1][0] / L.mm(1):.1f}|{sides[1][1] / L.mm(1):.1f} мм), не у обреза")
     # тёмная страница на вылет не сдвигается
     sh, inf = L.render_sheet("c", [D, A], 1, 2, base)
     rec = [x for x in inf["align"] if x["page"] == "D.png"][0]
@@ -1766,8 +1782,9 @@ def align_outer_checks(tmp: Path, api, server, a):
     blank = d / L.BLANK_NAME
     Image.new("RGB", (900, 1280), "white").save(blank)
     sh, inf = L.render_sheet("c", [blank, A], 1, 2, base)
-    rs, mo = margins(sh, inf)
-    ok(rs[0][2] - rs[0][0] == inf["std_cell_w_px"] and abs(mo[1] - pad) <= 3, "выравнивание: пустая добивка не сдвигается, сосед выровнен")
+    rs, sides = both(sh, inf)
+    ok(rs[0][2] - rs[0][0] == inf["std_cell_w_px"] and symmetric(sides[1]),
+       "выравнивание: пустая добивка не сдвигается, сосед с рамкой по центру ячейки")
     # сборка целиком: превью с линией реза, печатный лист без неё, предупреждения в manifest, ключ кеша
     out = tmp / "align_out"
     man = L.build_chapter(d, out, _rep(L.Options(imposition="saddle", size="max_a4", signature_sheets=1), align_outer=None), log=lambda *a_, **k_: None,
@@ -1816,6 +1833,87 @@ def align_outer_checks(tmp: Path, api, server, a):
     ok(st == 200 and g5["shift"] == {}, "/api/align: все поправки снимаются, настройки главы чистые")
     html = (Path(server.HERE) / "static" / "index.html").read_text(encoding="utf-8")
     ok("id=\"alCh\"" in html and "/api/align" in html and "id=\"alSet\"" in html and "alList" in html, "интерфейс: выравнивание и ручной сдвиг в разделе «Раскладка»")
+
+
+def frame_center_checks(tmp: Path):
+    """Белое с обеих сторон — рамка: содержимое по центру ячейки. Белое только снаружи — по-прежнему к обрезу."""
+    print("== рамка страницы по центру")
+    from PIL import Image, ImageDraw
+    from print_layout import layout as L
+    from print_layout import normalize
+    d = tmp / "frame"
+    d.mkdir(parents=True, exist_ok=True)
+
+    def page(name, left, right, size=(900, 1280)):
+        im = Image.new("RGB", size, (30, 30, 30))
+        dr = ImageDraw.Draw(im)
+        if left:
+            dr.rectangle([0, 0, left - 1, size[1] - 1], fill="white")
+        if right:
+            dr.rectangle([size[0] - right, 0, size[0] - 1, size[1] - 1], fill="white")
+        p = d / name
+        im.save(p)
+        return p
+
+    both = page("both.png", 82, 72)       # 12,5 и 11 мм на печати при масштабе по высоте
+    outer = page("outer.png", 40, 0)      # белое только снаружи, когда страница слева
+    bleed = page("bleed.png", 0, 0)
+    opts = L.apply_size(L.Options(imposition="saddle", size="max_a4", std_ratio=900 / 1280,
+                                  align_outer=True, outer_pad_mm=0.5, frame_white_mm=3.0,
+                                  signature_sheets=1), lambda *a, **k: None)
+    norm = normalize.settings(True)
+
+    def sides(sh, info, i):
+        r = sorted(info["page_rects_px"], key=lambda x: x[0])[i]
+        return L.content_cols(sh.crop(r))
+
+    sh_new, inf_new = L.render_sheet("c", [both, bleed], 1, 1, opts, norm=norm)
+    cl, cr = sides(sh_new, inf_new, 0)
+    ok(abs(cl - cr) <= L.mm(1),
+       f"рамка 82/72 px: поля симметричны {cl / L.mm(1):.1f} | {cr / L.mm(1):.1f} мм")
+    rec = [x for x in inf_new["norm_reports"] if x["page"] == "both.png"][0]
+    slot = sorted(inf_new["page_rects_px"], key=lambda x: x[0])[0]
+    content_w = (900 - 82 - 72) * (slot[3] - slot[1]) / 1280
+    ok(rec["mode"] == "center" and rec["scale"] <= 1.0
+       and abs((slot[2] - slot[0] - cl - cr) - content_w) < 4,
+       f"рисунок не обрезан и масштаб не выше высоты (режим {rec['mode']}, масштаб {rec['scale']})")
+    sh, inf = L.render_sheet("c", [outer, bleed], 1, 1, opts, norm=norm)
+    cl, _cr = sides(sh, inf, 0)
+    ok(abs(cl - L.mm(0.5)) <= L.mm(1),
+       f"белое только снаружи: сдвиг к обрезу как раньше, отступ {cl / L.mm(1):.2f} мм")
+    real = normalize.config_settings
+    normalize.config_settings = lambda *a, **k: normalize.settings(True)
+    try:
+        man = L.build_chapter(d, tmp / "frame_out", opts, log=lambda *a, **k: None,
+                              pages=[both, bleed, outer], name="fr")
+    finally:
+        normalize.config_settings = real
+    ok(any("по центру" in w and "пустая полоса у корешка" in w for w in man["warnings"]),
+       "сборка: предупреждение, сколько страниц по центру и у скольких полоса у корешка шире порога")
+    # картинка до (порог выше рамки — старый сдвиг) и после
+    before_opts = L.apply_size(L.Options(imposition="saddle", size="max_a4", std_ratio=900 / 1280,
+                                         align_outer=True, outer_pad_mm=0.5, frame_white_mm=30.0,
+                                         signature_sheets=1), lambda *a, **k: None)
+    old, old_info = L.render_sheet("c", [both, bleed], 1, 1, before_opts, norm=norm)
+
+    def crop_left(im, info):
+        rr = sorted(info["page_rects_px"], key=lambda x: x[0])[0]
+        return im.crop(rr)
+    left_old = crop_left(old, old_info)
+    left_new = crop_left(sh_new, inf_new)
+    h = 360
+    def fit(im):
+        return im.resize((max(1, int(im.width * h / im.height)), h), Image.LANCZOS)
+    a, b = fit(left_old), fit(left_new)
+    canvas = Image.new("RGB", (a.width + b.width + 8, h), (255, 255, 255))
+    canvas.paste(a, (0, 0))
+    canvas.paste(b, (a.width + 8, 0))
+    try:
+        art = Path("/opt/cursor/artifacts")
+        art.mkdir(parents=True, exist_ok=True)
+        canvas.save(art / "frame-before-after.jpg", quality=85)
+    except OSError:
+        pass
 
 
 def corner_numbers_checks(tmp: Path):
