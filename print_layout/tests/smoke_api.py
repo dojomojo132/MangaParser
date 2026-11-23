@@ -3191,6 +3191,36 @@ def spread_pair_checks():
     ok(st["blanks"] == 0 and names(alone) == ["wide.png", "010-1.png", "010-2.png"],
        f"развороты отдельно: широкий кадр начинает лист, пара следом без пустой {names(alone)}")
 
+    # Склейка из трёх глав: у первой и третьей пара после страницы, у второй пара с начала.
+    # Одного сдвига тома мало — перед третьей главой свой слот, внутри глав пусто.
+    lab3 = {a: "гл.1/001.png", h1: "гл.1/010-1.png", h2: "гл.1/010-2.png",
+            g1: "гл.2/020-1.png", g2: "гл.2/020-2.png",
+            b: "гл.3/001.png", r1: "гл.3/030-1.png", r2: "гл.3/030-2.png"}
+    mix, st = L.align_spread_halves([a, h1, h2, g1, g2, b, r1, r2], lab3, mode="sheet",
+                                    signature_sheets=1, blank_dir=src / "mix")
+    mix_names = names(mix)
+    places = [w["place"] for w in st["where"]]
+    ok(st["aligned"] == 3 and st["internal"] == 0 and st["failed"] == 0
+       and "начало тома" in places and any(p.startswith("перед главой гл.3") for p in places)
+       and not any(p.startswith("внутри") for p in places)
+       and mix_names.index("011-1.png") % 2 == 0 and mix_names.index("012-1.png") % 2 == 0
+       and mix_names.index("010-1.png") % 2 == 0,
+       f"три главы, разный сдвиг на границах, без вставок внутрь {mix_names} {st['where']}")
+    warn3 = " ".join(L.spread_pair_warnings(st))
+    ok("начало тома:" in warn3 and "перед главой гл.3:" in warn3 and "внутри главы" not in warn3,
+       f"предупреждение перечисляет границы глав {warn3}")
+    # Конфликт чётности внутри одной главы: сдвиг перед главой собирает только одну пару.
+    clash, st = L.align_spread_halves([h1, h2, a, g1, g2], {h1: "гл.2/010-1.png", h2: "гл.2/010-2.png",
+                                                           a: "гл.2/001.png", g1: "гл.2/011-1.png", g2: "гл.2/011-2.png"},
+                                      mode="sheet", signature_sheets=1, blank_dir=src / "clash")
+    warn_c = " ".join(L.spread_pair_warnings(st))
+    gap_at = names(clash).index("011-1.png") - 1
+    ok(st["aligned"] == 2 and st["internal"] == 1 and "гл.2" in (st.get("conflicts") or [])
+       and names(clash)[gap_at].startswith("_slot-") and "010-1.png" in names(clash)
+       and names(clash).index("010-1.png") % 2 == 0,
+       f"конфликт внутри главы: слот перед второй парой {names(clash)} {st['where']}")
+    ok("внутри главы гл.2" in warn_c and "разной чётности" in warn_c,
+       f"предупреждение о конфликте внутри главы {warn_c}")
     dpages, st = L.align_spread_halves([a, h1, h2], None, mode="sheet", signature_sheets=1, blank_dir=src / "draft")
     sheets = draft.impose([False] * len(dpages), 1, "spreads", True)
     _seq, spreads = draft.simulate(sheets, True)

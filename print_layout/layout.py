@@ -394,11 +394,13 @@ def _page_wide(path: Path) -> bool:
 
 
 class SpreadSlot:
-    """Место под замену: в начале тома или перед парой. Файл появится при сборке."""
+    """Место под замену: начало тома, граница главы или крайний случай внутри главы."""
 
-    def __init__(self, role: str, key: str):
+    def __init__(self, role: str, key: str, chapter: str = "", place: str = ""):
         self.role = role
         self.key = key
+        self.chapter = chapter
+        self.place = place
 
     @property
     def name(self) -> str:
@@ -436,7 +438,7 @@ def _slot_placeholder(dest: Path, sample: Path | None, slot: SpreadSlot) -> None
     b = max(2, min(w, h) // 40)
     d.rectangle([b, b, w - b - 1, h - b - 1], outline=(0, 0, 0), width=max(1, b // 2))
     title = "под замену"
-    sub = "в начале тома" if slot.role == "lead" else "перед разворотом"
+    sub = slot.place or ("в начале тома" if slot.role == "lead" else "перед главой")
     f1 = _font(max(12, min(w // 6, h // 8)))
     f2 = _font(max(10, min(w // 10, h // 14)))
 
@@ -528,69 +530,138 @@ def _paper_account(n: int, per_sheet: int) -> tuple[int, int]:
     return (n + pad) // per, pad
 
 
-def _walk_spread_halves(pages: list, labels: dict | None, *, mode: str, signature_sheets: int,
-                        reset_wide: bool) -> tuple[list, dict]:
-    """Локальные вставки перед парами. Пустые — метки SpreadSlot, ещё не файлы."""
-    stats = {"pairs": 0, "aligned": 0, "internal": 0, "failed": 0}
+def _chapter_of(page, labels: dict | None) -> str:
+    if isinstance(page, SpreadSlot):
+        return page.chapter or ""
+    lab = (labels or {}).get(page) or (labels or {}).get(Path(page)) if isinstance(page, Path) else None
+    if lab and "/" in str(lab):
+        return str(lab).rsplit("/", 1)[0]
+    if isinstance(page, Path):
+        return page.parent.name
+    return ""
+
+
+def _split_chapters(pages: list, labels: dict | None) -> list[tuple[str, list]]:
+    groups: list[tuple[str, list]] = []
+    for p in pages:
+        name = _chapter_of(p, labels)
+        if groups and groups[-1][0] == name:
+            groups[-1][1].append(p)
+        else:
+            groups.append((name, [p]))
+    return groups
+
+
+def _safe_slot_id(text: str) -> str:
+    return re.sub(r"[^0-9A-Za-z]+", "-", str(text)).strip("-")[:40] or "ch"
+
+
+def _cursor_ok(cursor: int, mode: str, signature_sheets: int) -> bool:
+    """Чётность листа или позиция в полной тетради. Короткая последняя тетрадь проверяется отдельно."""
+    if mode == "sheet":
+        return cursor % 2 == 0
+    if mode == "facing":
+        span = 4 * max(1, int(signature_sheets or 1))
+        return cursor % 2 == 1 and (cursor % span) != span - 1
+    return False
+
+
+def _need_shift(cursor: int, mode: str, signature_sheets: int) -> int | None:
+    limit = 4 * max(1, int(signature_sheets or 1)) + 4
+    for k in range(0, limit):
+        if _cursor_ok(cursor + k, mode, signature_sheets):
+            return k
+    return None
+
+
+_WIDE_CACHE: dict = {}
+
+
+def _page_wide_cached(path) -> bool:
+    if not isinstance(path, Path):
+        return False
+    key = str(path)
+    got = _WIDE_CACHE.get(key)
+    if got is None:
+        got = _page_wide(path)
+        _WIDE_CACHE[key] = got
+    return got
+
+
+def _place_chapter(pages: list, labels, cursor: int, pos: int, *, mode: str, signature_sheets: int,
+                   reset_wide: bool, allow_internal: bool, chapter: str) -> dict:
+    """Разложить одну главу с курсора. Внутренние слоты — только если пара ещё не на развороте."""
     out: list = []
-    slot = 0
+    aligned = failed = internal = pairs = 0
+    gap_n = 0
     i = 0
+    sheet_mode = mode == "sheet" and reset_wide
     while i < len(pages):
         if i + 1 < len(pages) and _is_half_pair(pages[i], pages[i + 1], labels):
-            stats["pairs"] += 1
-            rest = len(pages) - i
-            limit = 4 * max(1, int(signature_sheets or 1)) + 4
-            k = None
-            for cand in range(0, limit):
-                if reset_wide and mode == "sheet":
-                    start = slot + cand
-                    ok_slot = start % 2 == 0
-                else:
-                    start = len(out) + cand
-                    ok_slot = _spread_slot_ok(start, mode, start + rest, signature_sheets)
-                if ok_slot:
-                    k = cand
-                    break
+            pairs += 1
+            k = _need_shift(cursor, mode, signature_sheets)
             if k is None:
-                stats["failed"] += 1
+                failed += 1
                 out.extend((pages[i], pages[i + 1]))
-                slot += 2
+                cursor += 2
+                pos += 2
+            elif k == 0 or not allow_internal:
+                if k == 0:
+                    aligned += 1
+                else:
+                    failed += 1
+                out.extend((pages[i], pages[i + 1]))
+                cursor += 2
+                pos += 2
             else:
-                for j in range(1, k + 1):
-                    out.append(SpreadSlot("gap", _gap_key(pages[i], labels, j)))
-                stats["internal"] += k
-                stats["aligned"] += 1
+                for _j in range(k):
+                    gap_n += 1
+                    out.append(SpreadSlot("gap", _gap_key(pages[i], labels, gap_n), chapter,
+                                          f"внутри главы {chapter}"))
+                internal += k
+                aligned += 1
                 out.extend((pages[i], pages[i + 1]))
-                slot += k + 2
+                cursor += k + 2
+                pos += k + 2
             i += 2
             continue
         if _mate_later(pages, i, labels):
-            stats["pairs"] += 1
-            stats["failed"] += 1
-        if reset_wide and mode == "sheet" and _page_wide(pages[i]):
-            out.append(pages[i])
-            slot = 0
+            pairs += 1
+            failed += 1
+        out.append(pages[i])
+        if sheet_mode and _page_wide_cached(pages[i]):
+            cursor = 0
         else:
-            out.append(pages[i])
-            slot += 1
+            cursor += 1
+        pos += 1
         i += 1
-    return out, stats
+    return {"items": out, "cursor": cursor, "pos": pos, "aligned": aligned, "failed": failed,
+            "internal": internal, "pairs": pairs}
+
+
+def _boundary_slots(count: int, first: bool, chapter: str) -> list:
+    if not count:
+        return []
+    if first:
+        return [SpreadSlot("lead", f"lead-{i + 1}", chapter, "начало тома") for i in range(count)]
+    safe = _safe_slot_id(chapter)
+    place = f"перед главой {chapter}"
+    return [SpreadSlot("before", f"before-{safe}-{i + 1}", chapter, place) for i in range(count)]
 
 
 def align_spread_halves(pages: list[Path], labels: dict | None = None, *, mode: str = "sheet",
                         signature_sheets: int = 1, blank_dir: Path | None = None,
                         reset_wide: bool = False, per_sheet: int = 4, frozen_head: int = 0,
                         frozen_tail: int = 0, replace_dir: Path | None = None) -> tuple[list[Path], dict]:
-    """Поставить пары «-1»/«-2» на один разворот.
+    """Пары «-1»/«-2» на одном развороте.
 
-    Сначала пробует 0, 1 или 2 страницы в начале (после обложки и пустой Фудживания), потом локальные
-    вставки. Берёт вариант, где рядом больше пар, затем меньше пустых и меньше бумажных листов.
-    Добивка в конце входит в число листов: сдвиг, который растит лист, проигрывает.
-    Каждая вставка — слот под замену (своя картинка из replace_dir или серая страница «под замену»).
+    Сдвиг 0/1/2 слота под замену — в начале тома и перед каждой главой (чётность копится).
+    Вставка внутрь главы только если у пар главы разная чётность и границей это не лечится.
+    Меньше всего: сначала несобранные пары, потом слоты, потом бумажные листы с добивкой в конце.
     """
     pages = list(pages)
     empty = {"pairs": 0, "aligned": 0, "blanks": 0, "failed": 0, "lead": 0, "internal": 0,
-             "end_pad": 0, "sheets": 0, "slots": []}
+             "end_pad": 0, "sheets": 0, "slots": [], "where": [], "conflicts": []}
     if mode == "none":
         i = 0
         while i < len(pages):
@@ -610,57 +681,174 @@ def align_spread_halves(pages: list[Path], labels: dict | None = None, *, mode: 
     tail_n = max(0, min(int(frozen_tail or 0), len(pages) - head_n))
     head, tail = pages[:head_n], (pages[-tail_n:] if tail_n else [])
     body = pages[head_n:len(pages) - tail_n if tail_n else len(pages)]
-    has_pair = False
-    for i in range(len(pages) - 1):
-        if _is_half_pair(pages[i], pages[i + 1], labels) or _mate_later(pages, i, labels):
-            has_pair = True
-            break
+    has_pair = any(_is_half_pair(pages[i], pages[i + 1], labels) or _mate_later(pages, i, labels)
+                   for i in range(len(pages) - 1))
     if not has_pair:
         sheets, end_pad = _paper_account(len(pages), per_sheet)
         empty["sheets"], empty["end_pad"] = sheets, end_pad
         return pages, empty
 
-    best = None
-    for lead in (0, 1, 2):
-        lead_slots = [SpreadSlot("lead", f"lead-{i + 1}") for i in range(lead)]
-        walked, st = _walk_spread_halves(head + lead_slots + body + tail, labels, mode=mode,
-                                         signature_sheets=signature_sheets, reset_wide=reset_wide)
-        internal = sum(1 for p in walked if isinstance(p, SpreadSlot) and p.role == "gap")
+    chapters = _split_chapters(body, labels)
+    cursor = head_n
+    if mode == "sheet" and reset_wide:
+        cursor = 0
+        for p in head:
+            cursor = 0 if _page_wide_cached(p) else cursor + 1
+    _PLAN_LABELS = labels
+    # _place_chapter в ДП вызывается с labels=None — подменяем через глобал на время плана.
+    items, plan = _plan_with_labels(chapters, head_n, cursor, labels=labels, mode=mode,
+                                   signature_sheets=signature_sheets, reset_wide=reset_wide,
+                                   per_sheet=per_sheet, tail_len=tail_n)
+    walked = list(head) + items + list(tail)
+    # Точная проверка последней короткой тетради: если пара всё же на краю, один проход добивает слот.
+    walked, extra = _fix_short_signature(walked, labels, mode=mode, signature_sheets=signature_sheets,
+                                         reset_wide=reset_wide and mode == "sheet")
+    if extra:
+        plan["internal"] = plan.get("internal", 0) + extra["internal"]
+        plan["slots"] = plan.get("slots", 0) + extra["internal"]
+        plan["aligned"] = extra["aligned"]
+        plan["failed"] = extra["failed"]
+        plan["pairs"] = extra["pairs"]
+        for name, n in extra["by_chapter"].items():
+            plan.setdefault("where", []).append({"place": f"внутри главы {name}", "n": n, "chapter": name})
+            plan.setdefault("conflicts", []).append(name)
         sheets, end_pad = _paper_account(len(walked), per_sheet)
-        rank = (-st["aligned"], lead + internal, sheets, internal, lead)
-        plan = {"lead": lead, "internal": internal, "sheets": sheets, "end_pad": end_pad,
-                "pairs": st["pairs"], "aligned": st["aligned"], "failed": st["failed"],
-                "blanks": lead + internal}
-        if best is None or rank < best[0]:
-            best = (rank, walked, plan)
-    assert best is not None
+        plan["sheets"], plan["end_pad"] = sheets, end_pad
     sample = next((p for p in body if isinstance(p, Path)), None)
     final: list[Path] = []
     slots = []
-    for p in best[1]:
+    for p in walked:
         if isinstance(p, SpreadSlot):
             if blank_dir is None and replace_dir is None:
                 continue
             path, filled = _materialize_slot(p, replace_dir, blank_dir or replace_dir, sample)
             final.append(path)
-            slots.append({"id": p.key, "role": p.role, "file": path.name, "filled": filled})
+            slots.append({"id": p.key, "role": p.role, "file": path.name, "filled": filled,
+                          "chapter": p.chapter, "place": p.place})
         else:
             final.append(Path(p))
-    plan = best[2]
     plan["slots"] = slots
+    plan["blanks"] = len(slots)
+    plan["internal"] = sum(1 for s in slots if s["role"] == "gap")
+    plan["lead"] = sum(1 for s in slots if s["role"] == "lead")
     return final, plan
+
+
+def _plan_with_labels(chapters, start_pos, start_cursor, *, labels, mode, signature_sheets, reset_wide,
+                      per_sheet, tail_len):
+    """Та же ДП, но _place_chapter видит подписи глав."""
+    memo: dict = {}
+
+    def rec(i: int, pos: int, cursor: int):
+        key = (i, pos, cursor)
+        hit = memo.get(key)
+        if hit is not None:
+            return hit
+        if i == len(chapters):
+            sheets, end_pad = _paper_account(pos + tail_len, per_sheet)
+            memo[key] = {"aligned": 0, "failed": 0, "pairs": 0, "slots": 0, "internal": 0,
+                         "sheets": sheets, "end_pad": end_pad, "shift": None}
+            return memo[key]
+        name = chapters[i][0]
+        best = None
+        best_rank = None
+        for shift in (0, 1, 2):
+            laid = _place_chapter(chapters[i][1], labels, cursor + shift, pos + shift, mode=mode,
+                                  signature_sheets=signature_sheets, reset_wide=reset_wide,
+                                  allow_internal=True, chapter=name)
+            sub = rec(i + 1, laid["pos"], laid["cursor"])
+            cand = {"aligned": laid["aligned"] + sub["aligned"], "failed": laid["failed"] + sub["failed"],
+                    "pairs": laid["pairs"] + sub["pairs"], "slots": shift + laid["internal"] + sub["slots"],
+                    "internal": laid["internal"] + sub["internal"], "sheets": sub["sheets"],
+                    "end_pad": sub["end_pad"], "shift": shift}
+            rank = (-cand["aligned"], cand["slots"], cand["sheets"], cand["internal"], shift)
+            if best is None or rank < best_rank:
+                best, best_rank = cand, rank
+        memo[key] = best
+        return best
+
+    plan = rec(0, start_pos, start_cursor)
+    items: list = []
+    where = []
+    conflicts = []
+    pos, cursor = start_pos, start_cursor
+    for i, (name, ch_pages) in enumerate(chapters):
+        shift = memo[(i, pos, cursor)]["shift"] or 0
+        items.extend(_boundary_slots(shift, i == 0, name))
+        laid = _place_chapter(ch_pages, labels, cursor + shift, pos + shift, mode=mode,
+                              signature_sheets=signature_sheets, reset_wide=reset_wide,
+                              allow_internal=True, chapter=name)
+        items.extend(laid["items"])
+        if shift:
+            where.append({"place": "начало тома" if i == 0 else f"перед главой {name}",
+                          "n": shift, "chapter": name})
+        if laid["internal"]:
+            where.append({"place": f"внутри главы {name}", "n": laid["internal"], "chapter": name})
+            conflicts.append(name)
+        pos, cursor = laid["pos"], laid["cursor"]
+    plan["where"] = where
+    plan["conflicts"] = conflicts
+    plan["lead"] = next((w["n"] for w in where if w["place"] == "начало тома"), 0)
+    return items, plan
+
+
+def _fix_short_signature(pages: list, labels, *, mode: str, signature_sheets: int, reset_wide: bool) -> tuple[list, dict | None]:
+    """Если пара попала на край короткой последней тетради, вставить слот прямо перед ней."""
+    if mode != "facing":
+        return pages, None
+    out: list = []
+    moved = False
+    by: dict[str, int] = {}
+    aligned = failed = pairs = internal = 0
+    i = 0
+    while i < len(pages):
+        if i + 1 < len(pages) and _is_half_pair(pages[i], pages[i + 1], labels):
+            pairs += 1
+            rest = len(pages) - i
+            k = None
+            limit = 4 * max(1, int(signature_sheets or 1)) + 4
+            for cand in range(0, limit):
+                if _spread_slot_ok(len(out) + cand, mode, len(out) + cand + rest, signature_sheets):
+                    k = cand
+                    break
+            if k:
+                chap = _chapter_of(pages[i], labels)
+                for j in range(1, k + 1):
+                    out.append(SpreadSlot("gap", _gap_key(pages[i], labels, j) + "-edge", chap,
+                                          f"внутри главы {chap}"))
+                internal += k
+                by[chap] = by.get(chap, 0) + k
+                moved = True
+            if k is None:
+                failed += 1
+            else:
+                aligned += 1
+            out.extend((pages[i], pages[i + 1]))
+            i += 2
+            continue
+        out.append(pages[i])
+        i += 1
+    if not moved:
+        return pages, None
+    return out, {"internal": internal, "aligned": aligned, "failed": failed, "pairs": pairs, "by_chapter": by}
 
 
 def spread_pair_warnings(stats: dict | None) -> list[str]:
     if not stats or not stats.get("pairs"):
         return []
     out = []
-    if stats.get("aligned") or stats.get("blanks") or stats.get("lead") or stats.get("internal"):
+    if stats.get("aligned") or stats.get("blanks") or stats.get("lead") or stats.get("internal") or stats.get("where"):
         out.append(
             f"половинки разворота: в начале {stats.get('lead', 0)} стр., "
             f"вставок внутри {stats.get('internal', 0)}, "
             f"слотов под замену {stats.get('blanks', 0)}, "
             f"листов {stats.get('sheets', 0)}, рядом {stats.get('aligned', 0)} пар.")
+        where = [w for w in (stats.get("where") or []) if w.get("n")]
+        if where:
+            out.append("слоты под замену: " + "; ".join(f"{w['place']}: {w['n']}" for w in where) + ".")
+    for name in stats.get("conflicts") or []:
+        out.append(f"половинки разворота: внутри главы {name} пары разной чётности, "
+                   f"сдвигом перед главой не выровнять.")
     if stats.get("failed"):
         out.append(f"половинки разворота: не удалось поставить рядом {stats['failed']} пар")
     return out

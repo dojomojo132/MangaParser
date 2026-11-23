@@ -3749,7 +3749,7 @@ if(typeof compactR==='undefined')window.compactR=a=>a.join(', ');
   window.blankWarn=function(){const show=!!(C&&cur&&!curProj);$('botTaskBtn').style.display=show?'':'none';
     const b=show&&VIEW!=='draft'?C.blanks:null,k=LKK();if(k!==lastKey){lastKey=k;botSt()}
     const slots=show&&Array.isArray(C.replace_slots)?C.replace_slots:[];
-    const slotHtml=slots.map(s=>`<div style="margin-top:4px">${s.filled?'✔ своя картинка':'под замену'} · ${s.role==='lead'?'в начале тома':'перед разворотом'} · <b>${esc(s.id)}</b>${s.filled?'':` <button class="btn" type="button" data-rslot="${esc(s.id)}">Загрузить…</button>`}</div>`).join('');
+    const slotHtml=slots.map(s=>`<div style="margin-top:4px">${s.filled?'✔ своя картинка':'под замену'} · ${esc(s.place||(s.role==='lead'?'в начале тома':'перед главой'))} · <b>${esc(s.id)}</b>${s.filled?'':` <button class="btn" type="button" data-rslot="${esc(s.id)}">Загрузить…</button>`}</div>`).join('');
     const bindSlots=()=>w.querySelectorAll('[data-rslot]').forEach(btn=>btn.onclick=()=>{slotPick=btn.dataset.rslot;slotFile.value='';slotFile.click()});
     if(b&&b.count){w.style.display='';w.innerHTML=`⚠ <b>Есть ${b.count} ${plural(b.count,'пустая страница','пустые страницы','пустых страниц')}</b> на листах ${b.sheets.join(', ')}${b.page_px?` (размер страницы ${b.page_px[0]}×${b.page_px[1]} px)`:''} — <button class="link" id="bwGen">сгенерировать заполнитель</button>. При печати пустых страниц быть не должно. Слот «под замену» закрывается своей картинкой (арт, заставка), как добивка в конце.`+slotHtml;$('bwGen').onclick=()=>taskDlg(true);bindSlots()}
     else if(slotHtml){w.style.display='';w.innerHTML=slotHtml;bindSlots()}
