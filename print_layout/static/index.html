@@ -3737,6 +3737,10 @@ if(typeof compactR==='undefined')window.compactR=a=>a.join(', ');
 /* ---------- пустые страницы: предупреждение + задание боту (обложка со слотами, заполнители) ---------- */
 (function(){const w=document.createElement('div');w.id='blankWarn';w.style.cssText='display:none;margin:6px 0 8px;padding:8px 12px;border-radius:8px;background:rgba(240,164,58,.15);border:1px solid rgba(240,164,58,.6);font-size:13px';
   const mh=document.querySelector('.mainhead');if(mh)mh.after(w);
+  const slotFile=document.createElement('input');slotFile.type='file';slotFile.accept='image/*';slotFile.style.display='none';let slotPick='';
+  slotFile.onchange=()=>{const f=slotFile.files&&slotFile.files[0];if(!f||!slotPick)return;const rd=new FileReader();
+    rd.onload=async()=>{try{await api('/api/replace-slot',{name:cur,slot:slotPick,data_b64:rd.result,filename:f.name});toast('Картинка в слот «'+slotPick+'». Раскладка пересоберётся');await openChapter(cur,true)}catch(e){toast(e.message,true)}};rd.readAsDataURL(f)};
+  document.body.appendChild(slotFile);
   const SL={front:'Лицевая',back:'Оборот',spine:'Корешок',title_text:'Текст тайтла'},STS={new:'новое',planned:'план готов',clarify:'нужно уточнение',approved:'утверждено',in_progress:'генерация',done:'готово',cancelled:'отменено'};
   let lastKey='';
   async function botSt(){if(!cur||curProj){$('botTaskSt').textContent='';return}try{const r=await api('/api/bot-tasks?name='+encodeURIComponent(cur)),t=r.tasks[0];
@@ -3744,7 +3748,11 @@ if(typeof compactR==='undefined')window.compactR=a=>a.join(', ');
     if(t)$('botTaskOpen').onclick=()=>slotsDlg(t)}catch(e){}}
   window.blankWarn=function(){const show=!!(C&&cur&&!curProj);$('botTaskBtn').style.display=show?'':'none';
     const b=show&&VIEW!=='draft'?C.blanks:null,k=LKK();if(k!==lastKey){lastKey=k;botSt()}
-    if(b&&b.count){w.style.display='';w.innerHTML=`⚠ <b>Есть ${b.count} ${plural(b.count,'пустая страница','пустые страницы','пустых страниц')}</b> на листах ${b.sheets.join(', ')}${b.page_px?` (размер страницы ${b.page_px[0]}×${b.page_px[1]} px)`:''} — <button class="link" id="bwGen">сгенерировать заполнитель</button>. При печати пустых страниц быть не должно.`;$('bwGen').onclick=()=>taskDlg(true)}
+    const slots=show&&Array.isArray(C.replace_slots)?C.replace_slots:[];
+    const slotHtml=slots.map(s=>`<div style="margin-top:4px">${s.filled?'✔ своя картинка':'под замену'} · ${s.role==='lead'?'в начале тома':'перед разворотом'} · <b>${esc(s.id)}</b>${s.filled?'':` <button class="btn" type="button" data-rslot="${esc(s.id)}">Загрузить…</button>`}</div>`).join('');
+    const bindSlots=()=>w.querySelectorAll('[data-rslot]').forEach(btn=>btn.onclick=()=>{slotPick=btn.dataset.rslot;slotFile.value='';slotFile.click()});
+    if(b&&b.count){w.style.display='';w.innerHTML=`⚠ <b>Есть ${b.count} ${plural(b.count,'пустая страница','пустые страницы','пустых страниц')}</b> на листах ${b.sheets.join(', ')}${b.page_px?` (размер страницы ${b.page_px[0]}×${b.page_px[1]} px)`:''} — <button class="link" id="bwGen">сгенерировать заполнитель</button>. При печати пустых страниц быть не должно. Слот «под замену» закрывается своей картинкой (арт, заставка), как добивка в конце.`+slotHtml;$('bwGen').onclick=()=>taskDlg(true);bindSlots()}
+    else if(slotHtml){w.style.display='';w.innerHTML=slotHtml;bindSlots()}
     else if(show&&!C.built&&C.blanks_est&&C.blanks_est.saddle){w.style.display='';w.innerHTML=`ℹ Предварительно: при сшивке/резке будет ${C.blanks_est.saddle} ${plural(C.blanks_est.saddle,'пустая страница','пустые страницы','пустых страниц')} (${C.blanks_est.pages} стр. с обложкой не кратно 4).`}
     else w.style.display='none'};
   const r0=render;render=function(){const x=r0.apply(this,arguments);try{blankWarn()}catch(e){}return x};

@@ -181,7 +181,7 @@ def instruction(variant: str, rtl: bool, holes: int, n_tetr: int, trim: bool = T
 
 
 def build_draft(name: str, source: Path, pages: list, out_dir: Path, opts, labels=None, log=print, progress=None,
-                extra_manifest=None) -> dict:
+                extra_manifest=None, replace_dir=None) -> dict:
     from .layout import (SHEET_W, SHEET_H, DPI, WEBTOON_RATIO, _font, contact_sheet, page_number_map, _margins,
                          _printable, _dash_line, _paste_rot, CODE_VER, cfg_fp, _draw_corner_numbers, corner_seq_map,
                          _cfg_corner_numbers, _edge_trim_marks_on, BLANK_NAME, _keep_spread_pairs,
@@ -208,7 +208,7 @@ def build_draft(name: str, source: Path, pages: list, out_dir: Path, opts, label
     if _keep_spread_pairs(opts):
         pages, spread_stats = align_spread_halves(
             list(pages), labels, mode="sheet" if variant == "spreads" else "none",
-            signature_sheets=S0, blank_dir=out_dir)
+            signature_sheets=S0, blank_dir=out_dir, per_sheet=2, replace_dir=replace_dir)
     sizes = []
     for p in pages:
         with Image.open(p) as im:
@@ -386,6 +386,7 @@ def build_draft(name: str, source: Path, pages: list, out_dir: Path, opts, label
            "size": {"mode": size, "margins_mm": [round(v * 25.4 / DPI, 1) for v in (ml, mr, mt, mb)],
                     "box_mm": [round(boxw * 25.4 / DPI, 1), round(boxh * 25.4 / DPI, 1)]},
            "pdf": pdf.name, "contact": contact.name, "warnings": warnings, "problems": [],
+           **({"replace_slots": spread_stats.get("slots") or []} if spread_stats.get("slots") else {}),
            "options": asdict(opts), "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
            "seconds": round(time.time() - t0, 1), "sheet_list": meta, "code_ver": CODE_VER, "cfg_fp": cfg_fp()}
     (out_dir / "manifest.json").write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")

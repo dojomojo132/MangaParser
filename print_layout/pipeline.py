@@ -2408,7 +2408,8 @@ def sheet_geometry(opts, dpi: int = 600):
 
 
 def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=None,
-                      name=None, labels=None, extra_manifest=None, reuse_from=None, cover_meta=None):
+                      name=None, labels=None, extra_manifest=None, reuse_from=None, cover_meta=None,
+                      replace_dir=None):
     """Если пайплайн активен: обработать страницы. Для max_a4 + ordinary — собрать 600 dpi + Jarvis/серый PDF.
     Иначе вернуть {"delegate": True, "pages", "labels"} — старый render уже по готовым файлам (без второго descreen).
     """
@@ -2493,7 +2494,8 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
     if _keep_spread_pairs(opts):
         seq, spread_stats = align_spread_halves(
             seq, new_labels, mode="sheet", signature_sheets=1, blank_dir=out,
-            reset_wide=bool(getattr(opts, "spreads_alone", False)))
+            reset_wide=bool(getattr(opts, "spreads_alone", False)), per_sheet=4,
+            replace_dir=replace_dir)
     groups = plan_a4_sheets(seq, recs, opts)
     if mode == "separate" and cover_path is not None:
         groups.insert(0, [_plain_rec(cover_path)])
@@ -2657,7 +2659,8 @@ def try_build_chapter(chapter_dir, out_root, pages, opts, log=print, progress=No
                 "seconds": round(_time.time() - t0, 1),
                 "sheet_list": sheets_meta, "reused_sheets": reused_n, "code_ver": CODE_VER, "cfg_fp": cfg_fp(),
                 "upscale": upscale.pages_fp(new_pages),
-                "pipeline": pipe_fp}
+                "pipeline": pipe_fp,
+                **({"replace_slots": spread_stats.get("slots") or []} if spread_stats.get("slots") else {})}
     jsonstore.write_json(out / "manifest.json", manifest, backups=False)
     if progress:
         progress("layout", len(groups), len(groups))

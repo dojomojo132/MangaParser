@@ -349,6 +349,8 @@ def _keep_spread_pairs(opts) -> bool:
 
 def _half_key(path: Path, labels: dict | None):
     """(глава, основа имени, '1'|'2') или None. Глава — из подписи «гл.N/файл», иначе папка файла."""
+    if not isinstance(path, Path):
+        return None
     m = _HALF_RE.match(Path(path).stem)
     if not m:
         return None
@@ -356,7 +358,7 @@ def _half_key(path: Path, labels: dict | None):
     if lab and "/" in str(lab):
         chap = str(lab).rsplit("/", 1)[0]
     else:
-        chap = str(Path(path).parent)
+        chap = Path(path).parent.name
     return chap, m.group("stem").casefold(), m.group("n")
 
 
@@ -382,7 +384,7 @@ def _mate_later(pages: list[Path], i: int, labels: dict | None) -> bool:
 
 
 def _page_wide(path: Path) -> bool:
-    if Path(path).name == BLANK_NAME:
+    if not isinstance(path, Path) or Path(path).name == BLANK_NAME or Path(path).name.startswith("_slot-"):
         return False
     try:
         with Image.open(path) as im:
@@ -391,22 +393,74 @@ def _page_wide(path: Path) -> bool:
         return False
 
 
+class SpreadSlot:
+    """Место под замену: в начале тома или перед парой. Файл появится при сборке."""
+
+    def __init__(self, role: str, key: str):
+        self.role = role
+        self.key = key
+
+    @property
+    def name(self) -> str:
+        return f"_slot-{self.key}.png"
+
+
 def _write_spread_blank(dest_dir: Path, sample: Path | None) -> Path:
     """Белая портретная страница. Широкий образец не копируем: пустая не должна занять разворот целиком."""
     dest = Path(dest_dir) / BLANK_NAME
     if not dest.is_file():
-        w, h = 80, 120
-        if sample is not None:
-            try:
-                with Image.open(sample) as im:
-                    w, h = im.size
-            except OSError:
-                pass
-        if w > h:
-            w, h = h, w
+        w, h = _portrait_size(sample)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (max(1, int(w)), max(1, int(h))), "white").save(dest)
+        Image.new("RGB", (w, h), "white").save(dest)
     return dest
+
+
+def _portrait_size(sample: Path | None) -> tuple[int, int]:
+    w, h = 80, 120
+    if sample is not None:
+        try:
+            with Image.open(sample) as im:
+                w, h = im.size
+        except OSError:
+            pass
+    if w > h:
+        w, h = h, w
+    return max(1, int(w)), max(1, int(h))
+
+
+def _slot_placeholder(dest: Path, sample: Path | None, slot: SpreadSlot) -> None:
+    """Серая страница с подписью «под замену» — как заполнитель обложки главы, пока нет своей картинки."""
+    w, h = _portrait_size(sample)
+    im = Image.new("RGB", (w, h), (238, 238, 238))
+    d = ImageDraw.Draw(im)
+    b = max(2, min(w, h) // 40)
+    d.rectangle([b, b, w - b - 1, h - b - 1], outline=(0, 0, 0), width=max(1, b // 2))
+    title = "под замену"
+    sub = "в начале тома" if slot.role == "lead" else "перед разворотом"
+    f1 = _font(max(12, min(w // 6, h // 8)))
+    f2 = _font(max(10, min(w // 10, h // 14)))
+
+    def _center(text, font, y, fill):
+        box = d.textbbox((0, 0), text, font=font)
+        d.text(((w - (box[2] - box[0])) // 2, y), text, font=font, fill=fill)
+
+    _center(title, f1, int(h * 0.38), (0, 0, 0))
+    _center(sub, f2, int(h * 0.55), (60, 60, 60))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    im.save(dest)
+
+
+def _materialize_slot(slot: SpreadSlot, replace_dir: Path | None, blank_dir: Path, sample: Path | None) -> tuple[Path, bool]:
+    """Своя картинка слота, если её уже положили в панель. Иначе серый заполнитель в сборке."""
+    if replace_dir is not None:
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            got = Path(replace_dir) / f"{slot.key}{ext}"
+            if got.is_file():
+                return got, True
+    dest = Path(blank_dir) / slot.name
+    if not dest.is_file():
+        _slot_placeholder(dest, sample, slot)
+    return dest, False
 
 
 def _sig_spans(n: int, sheets: int) -> list[tuple[int, int]]:
@@ -448,36 +502,37 @@ def _spread_slot_ok(index: int, mode: str, total: int, sheets: int) -> bool:
     return False
 
 
-def align_spread_halves(pages: list[Path], labels: dict | None = None, *, mode: str = "sheet",
-                        signature_sheets: int = 1, blank_dir: Path | None = None,
-                        reset_wide: bool = False) -> tuple[list[Path], dict]:
-    """Поставить каждую пару «-1»/«-2» на один разворот, вставляя пустые страницы перед ней.
+def _gap_key(path: Path, labels: dict | None, n: int) -> str:
+    key = _half_key(path, labels)
+    raw = f"{key[0]}-{key[1]}" if key else Path(path).stem
+    safe = re.sub(r"[^0-9A-Za-z]+", "-", raw).strip("-")[:40] or "pair"
+    return f"gap-{safe}-{n}"
 
-    mode=sheet — обычная, под разрез и черновик-развороты: пара с чётного индекса (одна сторона листа
-    или соседние печатные слоты черновика). mode=facing — тетрадь: нечётный индекс и не через край
-    тетради (разворот (2,3), (4,5), …). mode=none — поставить рядом нельзя (книжный формат, черновик
-    «по одной»): пары только считаются. Файлы не меняем местами: -1 уже первая по чтению.
-    reset_wide — «развороты отдельно»: широкий кадр занимает лист целиком, следующая пара начинает лист.
-    """
-    pages = [Path(p) for p in pages]
-    stats = {"pairs": 0, "aligned": 0, "blanks": 0, "failed": 0}
-    if mode == "none":
-        i = 0
-        while i < len(pages):
-            if i + 1 < len(pages) and _is_half_pair(pages[i], pages[i + 1], labels):
-                stats["pairs"] += 1
-                stats["failed"] += 1
-                i += 2
-            elif _mate_later(pages, i, labels):
-                stats["pairs"] += 1
-                stats["failed"] += 1
-                i += 1
-            else:
-                i += 1
-        return pages, stats
 
-    out: list[Path] = []
-    blank: Path | None = None
+def _structural_head(seq) -> int:
+    """Служебные страницы в начале (обложка, пустая Фудживания): слоты ставятся после них."""
+    n = 0
+    for p in seq:
+        name = getattr(p, "name", "")
+        if name in (BLANK_NAME, COVER_NAME) or str(name).startswith("_slot-"):
+            n += 1
+            continue
+        break
+    return n
+
+
+def _paper_account(n: int, per_sheet: int) -> tuple[int, int]:
+    """(бумажных листов, пустых в конце до полного листа). Лист дуплекса — 4 слота, черновика — 2."""
+    per = max(1, int(per_sheet or 4))
+    pad = (-n) % per
+    return (n + pad) // per, pad
+
+
+def _walk_spread_halves(pages: list, labels: dict | None, *, mode: str, signature_sheets: int,
+                        reset_wide: bool) -> tuple[list, dict]:
+    """Локальные вставки перед парами. Пустые — метки SpreadSlot, ещё не файлы."""
+    stats = {"pairs": 0, "aligned": 0, "internal": 0, "failed": 0}
+    out: list = []
     slot = 0
     i = 0
     while i < len(pages):
@@ -496,16 +551,14 @@ def align_spread_halves(pages: list[Path], labels: dict | None = None, *, mode: 
                 if ok_slot:
                     k = cand
                     break
-            if k is None or (k and blank_dir is None):
+            if k is None:
                 stats["failed"] += 1
                 out.extend((pages[i], pages[i + 1]))
                 slot += 2
             else:
-                if k:
-                    if blank is None:
-                        blank = _write_spread_blank(blank_dir, pages[i])
-                    out.extend([blank] * k)
-                    stats["blanks"] += k
+                for j in range(1, k + 1):
+                    out.append(SpreadSlot("gap", _gap_key(pages[i], labels, j)))
+                stats["internal"] += k
                 stats["aligned"] += 1
                 out.extend((pages[i], pages[i + 1]))
                 slot += k + 2
@@ -524,13 +577,90 @@ def align_spread_halves(pages: list[Path], labels: dict | None = None, *, mode: 
     return out, stats
 
 
+def align_spread_halves(pages: list[Path], labels: dict | None = None, *, mode: str = "sheet",
+                        signature_sheets: int = 1, blank_dir: Path | None = None,
+                        reset_wide: bool = False, per_sheet: int = 4, frozen_head: int = 0,
+                        frozen_tail: int = 0, replace_dir: Path | None = None) -> tuple[list[Path], dict]:
+    """Поставить пары «-1»/«-2» на один разворот.
+
+    Сначала пробует 0, 1 или 2 страницы в начале (после обложки и пустой Фудживания), потом локальные
+    вставки. Берёт вариант, где рядом больше пар, затем меньше пустых и меньше бумажных листов.
+    Добивка в конце входит в число листов: сдвиг, который растит лист, проигрывает.
+    Каждая вставка — слот под замену (своя картинка из replace_dir или серая страница «под замену»).
+    """
+    pages = list(pages)
+    empty = {"pairs": 0, "aligned": 0, "blanks": 0, "failed": 0, "lead": 0, "internal": 0,
+             "end_pad": 0, "sheets": 0, "slots": []}
+    if mode == "none":
+        i = 0
+        while i < len(pages):
+            if i + 1 < len(pages) and _is_half_pair(pages[i], pages[i + 1], labels):
+                empty["pairs"] += 1
+                empty["failed"] += 1
+                i += 2
+            elif _mate_later(pages, i, labels):
+                empty["pairs"] += 1
+                empty["failed"] += 1
+                i += 1
+            else:
+                i += 1
+        return pages, empty
+
+    head_n = max(0, min(int(frozen_head or 0), len(pages)))
+    tail_n = max(0, min(int(frozen_tail or 0), len(pages) - head_n))
+    head, tail = pages[:head_n], (pages[-tail_n:] if tail_n else [])
+    body = pages[head_n:len(pages) - tail_n if tail_n else len(pages)]
+    has_pair = False
+    for i in range(len(pages) - 1):
+        if _is_half_pair(pages[i], pages[i + 1], labels) or _mate_later(pages, i, labels):
+            has_pair = True
+            break
+    if not has_pair:
+        sheets, end_pad = _paper_account(len(pages), per_sheet)
+        empty["sheets"], empty["end_pad"] = sheets, end_pad
+        return pages, empty
+
+    best = None
+    for lead in (0, 1, 2):
+        lead_slots = [SpreadSlot("lead", f"lead-{i + 1}") for i in range(lead)]
+        walked, st = _walk_spread_halves(head + lead_slots + body + tail, labels, mode=mode,
+                                         signature_sheets=signature_sheets, reset_wide=reset_wide)
+        internal = sum(1 for p in walked if isinstance(p, SpreadSlot) and p.role == "gap")
+        sheets, end_pad = _paper_account(len(walked), per_sheet)
+        rank = (-st["aligned"], lead + internal, sheets, internal, lead)
+        plan = {"lead": lead, "internal": internal, "sheets": sheets, "end_pad": end_pad,
+                "pairs": st["pairs"], "aligned": st["aligned"], "failed": st["failed"],
+                "blanks": lead + internal}
+        if best is None or rank < best[0]:
+            best = (rank, walked, plan)
+    assert best is not None
+    sample = next((p for p in body if isinstance(p, Path)), None)
+    final: list[Path] = []
+    slots = []
+    for p in best[1]:
+        if isinstance(p, SpreadSlot):
+            if blank_dir is None and replace_dir is None:
+                continue
+            path, filled = _materialize_slot(p, replace_dir, blank_dir or replace_dir, sample)
+            final.append(path)
+            slots.append({"id": p.key, "role": p.role, "file": path.name, "filled": filled})
+        else:
+            final.append(Path(p))
+    plan = best[2]
+    plan["slots"] = slots
+    return final, plan
+
+
 def spread_pair_warnings(stats: dict | None) -> list[str]:
     if not stats or not stats.get("pairs"):
         return []
     out = []
-    if stats.get("aligned") or stats.get("blanks"):
-        out.append(f"половинки разворота: рядом {stats.get('aligned', 0)} пар, "
-                   f"вставлено пустых {stats.get('blanks', 0)}")
+    if stats.get("aligned") or stats.get("blanks") or stats.get("lead") or stats.get("internal"):
+        out.append(
+            f"половинки разворота: в начале {stats.get('lead', 0)} стр., "
+            f"вставок внутри {stats.get('internal', 0)}, "
+            f"слотов под замену {stats.get('blanks', 0)}, "
+            f"листов {stats.get('sheets', 0)}, рядом {stats.get('aligned', 0)} пар.")
     if stats.get("failed"):
         out.append(f"половинки разворота: не удалось поставить рядом {stats['failed']} пар")
     return out
@@ -2500,7 +2630,7 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
                   progress=None, *, pages: list[Path] | None = None, name: str | None = None,
                   labels: dict | None = None, cover_meta: dict | None = None,
                   extra_manifest: dict | None = None, threads: int | None = None,
-                  reuse_from: Path | None = None) -> dict:
+                  reuse_from: Path | None = None, replace_dir: Path | None = None) -> dict:
     """Собрать главу. Для склейки (build_bundle) передаются свои pages/name/labels/cover_meta: исходники
     берутся прямо из downloads/<глава>, ничего не копируется."""
     opts = opts or Options()
@@ -2521,7 +2651,7 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
         if is_active():
             built = try_build_chapter(chapter_dir, out_root, pages, opts, log=log, progress=progress,
                                       name=name, labels=labels, extra_manifest=extra_manifest,
-                                      reuse_from=reuse_from, cover_meta=cover_meta)
+                                      reuse_from=reuse_from, cover_meta=cover_meta, replace_dir=replace_dir)
             if isinstance(built, dict) and built.get("delegate"):
                 pages = built.get("pages") or pages
                 labels = built.get("labels") or labels
@@ -2534,7 +2664,7 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
     if opts.imposition == "draft-saddle":  # черновик — отдельной сборкой рядом, обычная не трогается
         from .draft import build_draft
         return build_draft(name, chapter_dir, pages, out / "draft", opts, labels=labels, log=log, progress=progress,
-                           extra_manifest=extra_manifest)
+                           extra_manifest=extra_manifest, replace_dir=replace_dir)
     (out / "sheets").mkdir(parents=True, exist_ok=True)
     (out / "previews").mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -2565,7 +2695,8 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
     if keep_pairs and not _sewn(opts):
         flow, spread_stats = align_spread_halves(
             flow, labels, mode="none" if book else "sheet", signature_sheets=1, blank_dir=out,
-            reset_wide=bool(opts.spreads_alone) and not book and opts.imposition != "cut")
+            reset_wide=bool(opts.spreads_alone) and not book and opts.imposition != "cut",
+            per_sheet=4, frozen_head=_structural_head(flow), replace_dir=replace_dir)
     if cover_info and opts.cover == "first":
         groups = _group(flow, opts)
         expected = math.ceil(len(flow) / 2)
@@ -2599,10 +2730,11 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
                     Image.new("RGB", _im.size, "white").save(blank)
             flat = [blank, *flat, blank]
         if keep_pairs:
-            flat, st = align_spread_halves(
-                flat, labels, mode="facing", signature_sheets=S, blank_dir=out)
-            for key in spread_stats:
-                spread_stats[key] += st.get(key, 0)
+            flat, spread_stats = align_spread_halves(
+                flat, labels, mode="facing", signature_sheets=S, blank_dir=out, per_sheet=4,
+                frozen_head=_structural_head(flat),
+                frozen_tail=1 if opts.imposition == "fuji" and _structural_head(flat) < len(flat) else 0,
+                replace_dir=replace_dir)
         if len(flat) % 4:
             if not (out / BLANK_NAME).is_file():
                 with Image.open(flat[-1]) as _im:
@@ -2805,6 +2937,7 @@ def build_chapter(chapter_dir: Path, out_root: Path, opts: Options | None = None
                 "expected_sheets": expected, "cover": cover_info, "sheet_px": [BOOK_W, BOOK_H] if book else [SHEET_W, SHEET_H], "dpi": DPI,
                 "size": size_info(opts, sheets_meta),
                 "pdf": pdf.name, "contact": contact.name, "warnings": warnings, "options": asdict(opts), "reading": opts.reading_info, "problems": problems,
+                **({"replace_slots": spread_stats.get("slots") or []} if spread_stats.get("slots") else {}),
                 "built_at": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": round(time.time() - t0, 1),
                 "sheet_list": sheets_meta, "reused_sheets": reused_n, "code_ver": CODE_VER, "cfg_fp": cfg_fp(), "upscale": upscale.pages_fp(pages),
                 **({"normalize": norm_man} if norm_man else {}),
@@ -2838,7 +2971,8 @@ def empty_chapter_reason(d: Path) -> str:
 def build_bundle(chapter_dirs: list[Path], out_root: Path, name: str, opts: Options | None = None, log=print,
                  progress=None, chapter_labels: list[str] | None = None, cover_meta: dict | None = None,
                  extra_manifest: dict | None = None, extra_pages: list | None = None,
-                 chapter_covers: list | None = None, reuse_from: Path | None = None) -> dict:
+                 chapter_covers: list | None = None, reuse_from: Path | None = None,
+                 replace_dir: Path | None = None) -> dict:
     """Склейка: несколько глав подряд -> одна сборка print_out/a4/<name>/ с общей обложкой и сквозной
     нумерацией листов. Исходники читаются из downloads/<глава>/ (без копирования)."""
     dirs = [Path(d) for d in chapter_dirs]
@@ -2874,5 +3008,6 @@ def build_bundle(chapter_dirs: list[Path], out_root: Path, name: str, opts: Opti
     if skipped:
         man_extra["pre_warnings"] = [f"глава {x['label']} ({x['chapter']}) пропущена в склейке: {x['reason']}" for x in skipped]
     man = build_chapter(Path(parts[0]["source"]), out_root, opts, log=log, progress=progress, pages=pages, name=name,
-                        labels=labels, cover_meta=cover_meta, extra_manifest=man_extra, reuse_from=reuse_from)
+                        labels=labels, cover_meta=cover_meta, extra_manifest=man_extra, reuse_from=reuse_from,
+                        replace_dir=replace_dir)
     return man

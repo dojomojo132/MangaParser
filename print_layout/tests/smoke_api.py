@@ -3118,12 +3118,27 @@ def spread_pair_checks():
     ok(st["aligned"] == 1 and st["blanks"] == 0 and st["failed"] == 0 and names(even) == ["010-1.png", "010-2.png"],
        f"пара уже на чётной позиции: пустых нет {names(even)} {st}")
     odd, st = L.align_spread_halves([a, h1, h2], None, mode="sheet", signature_sheets=1, blank_dir=src / "odd")
-    ok(st["blanks"] == 1 and names(odd) == ["001.png", L.BLANK_NAME, "010-1.png", "010-2.png"],
-       f"пара на нечётной позиции: одна пустая перед ней {names(odd)} {st}")
+    ok(st["lead"] == 1 and st["internal"] == 0 and st["blanks"] == 1 and names(odd)[0].startswith("_slot-")
+       and names(odd)[1:] == ["001.png", "010-1.png", "010-2.png"] and st["slots"][0]["filled"] is False
+       and st["slots"][0]["role"] == "lead",
+       f"пара на нечётной позиции: слот под замену в начале {names(odd)} {st}")
     many, st = L.align_spread_halves([a, h1, h2, g1, g2], None, mode="sheet", signature_sheets=1, blank_dir=src / "many")
-    ok(st["aligned"] == 2 and st["blanks"] == 1 and names(many) ==
-       ["001.png", L.BLANK_NAME, "010-1.png", "010-2.png", "011-1.png", "011-2.png"],
-       f"две пары подряд: обе на чётных слотах, пустая одна {names(many)} {st}")
+    ok(st["aligned"] == 2 and st["lead"] == 1 and st["internal"] == 0 and names(many) ==
+       ["_slot-lead-1.png", "001.png", "010-1.png", "010-2.png", "011-1.png", "011-2.png"],
+       f"две пары подряд: один слот в начале выравнивает обе {names(many)} {st}")
+    r1, r2 = pg("012-1.png", (0, 80, 0)), pg("012-2.png", (80, 0, 0))
+    three, st = L.align_spread_halves([a, h1, h2, g1, g2, r1, r2], None, mode="sheet", signature_sheets=1,
+                                      blank_dir=src / "three")
+    ok(st["aligned"] == 3 and st["lead"] == 1 and st["internal"] == 0 and st["blanks"] == 1
+       and all(not s["filled"] for s in st["slots"]),
+       f"сдвиг в начале выравнивает три пары одним слотом {names(three)} {st}")
+    rep = src / "repl"
+    rep.mkdir()
+    Image.new("RGB", (40, 60), (0, 180, 0)).save(rep / "lead-1.png")
+    filled, st = L.align_spread_halves([a, h1, h2, g1, g2], None, mode="sheet", signature_sheets=1,
+                                       blank_dir=src / "filled", replace_dir=rep)
+    ok(st["lead"] == 1 and st["slots"][0]["filled"] is True and filled[0] == rep / "lead-1.png",
+       f"слот в начале закрыт своей картинкой {names(filled)} {st['slots']}")
 
     bound, st = L.align_spread_halves([a, b, c, h1, h2], None, mode="facing", signature_sheets=1,
                                       blank_dir=src / "sig")
@@ -3198,8 +3213,11 @@ def spread_pair_checks():
         man = L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=[a, h1, h2], name="spread")
         warn = " ".join(man.get("warnings") or [])
         hit = sheet_has(man)
-        ok("рядом 1 пар" in warn and "вставлено пустых 1" in warn and hit and "010-2" in hit[0].split()[0] and "010-1" in hit[0],
-           f"сборка: предупреждение и RTL-порядок на листе {warn} {hit}")
+        slots = man.get("replace_slots") or []
+        ok("в начале 1 стр." in warn and "слотов под замену 1" in warn and "рядом 1 пар" in warn
+           and hit and "010-2" in hit[0].split()[0] and "010-1" in hit[0]
+           and slots and slots[0]["role"] == "lead" and slots[0]["filled"] is False,
+           f"сборка: вариант сдвига и слот под замену {warn} {hit} {slots}")
     with tempfile.TemporaryDirectory() as td:
         o = L.Options(imposition="normal", rtl=True, **{**flags, "keep_spread_pairs": False})
         man = L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=[a, h1, h2], name="spread")
@@ -3212,7 +3230,7 @@ def spread_pair_checks():
         man = L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=[a, b, c, h1, h2], name="spread")
         warn = " ".join(man.get("warnings") or [])
         hit = sheet_has(man)
-        ok("рядом 1 пар" in warn and "вставлено пустых" in warn and hit,
+        ok("рядом 1 пар" in warn and "слотов под замену" in warn and "листов" in warn and hit,
            f"тетрадь: предупреждение и обе половины на одном листе {warn} {hit}")
 
 
