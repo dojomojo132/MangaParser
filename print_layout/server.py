@@ -1387,6 +1387,7 @@ def chapter_info(d, full: bool = False, lib: dict | None = None, rel: str | None
             "contact": base + quote(man["contact"]) if man.get("contact") else None,
         })
         info["blanks"] = blank_info(man)
+        info["replace_slots"] = man.get("replace_slots") or []
         cv = man.get("cover")
         if cv:
             info["cover"] = {"style": cv.get("style"), "png": base + quote(cv["path"]),
@@ -1426,6 +1427,7 @@ def chapter_info(d, full: bool = False, lib: dict | None = None, rel: str | None
 # Настройки раскладки/печати в панели: ключи config.json "layout" (и "layout"."cover"), умолчания = прежние жёсткие числа.
 LAYOUT_SETTINGS = [
     # (ключ, группа, подпись, тип, умолчание)
+    ("keep_spread_pairs", "Раскладка", "Держать половинки разворота рядом", "bool", True),
     ("margin_mm", "Поля и промежутки", "Поля листа, «стандарт», мм", "num", 8.0),
     ("gap_mm", "Поля и промежутки", "Промежуток между страницами, «стандарт», мм", "num", 5.0),
     ("max_a4_margin_mm", "Поля и промежутки", "Поля листа, «максимум A4», мм (не меньше непечатаемой зоны)", "num", 3.0),
@@ -1551,13 +1553,20 @@ def layout_settings_set(values: dict, reset) -> dict:
     return layout_settings_get()
 
 
+def _blank_page_name(p) -> bool:
+    if p is None:
+        return True
+    name = Path(str(p)).name
+    return name == "_blank.png" or name.startswith("_slot-")
+
+
 def blank_info(man: dict) -> dict:
-    """Пустые страницы на листах сборки: _blank.png и незаполненные места (листы по 2 страницы)."""
+    """Пустые страницы на листах сборки: добивка, слот под замену и незаполненные места (листы по 2 страницы)."""
     where = []
     for s in (man or {}).get("sheet_list", []):
         ps = s.get("left_to_right") or s.get("pages") or []
         for k, p in enumerate(ps):
-            if p is None or Path(str(p)).name == "_blank.png":
+            if _blank_page_name(p):
                 where.append({"sheet": s["index"], "pos": k + 1})
         if len(ps) < 2 and not s.get("spreads"):
             where += [{"sheet": s["index"], "pos": k + 1} for k in range(len(ps), 2)]
@@ -1565,6 +1574,33 @@ def blank_info(man: dict) -> dict:
     px = max(set(rects), key=rects.count) if rects else None
     return {"count": len(where), "where": where, "sheets": sorted({w["sheet"] for w in where}),
             "page_px": list(px) if px else None, "dpi": (man or {}).get("dpi")}
+
+
+def _manifest_replace_slots(name: str) -> list:
+    man = _read_json(CFG["out"] / name / "manifest.json") or {}
+    slots = man.get("replace_slots") or []
+    return [s for s in slots if isinstance(s, dict) and s.get("id")]
+
+
+def save_replace_slot(name: str, slot_id: str, data: bytes, filename: str | None) -> dict:
+    """Картинка в слот выравнивания. Следующая сборка поставит её вместо серой «под замену»."""
+    import io
+    from PIL import Image
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,79}", slot_id or ""):
+        raise ValueError("слот: lead-1, lead-2 или gap-…")
+    if not data or len(data) > 40_000_000:
+        raise ValueError("пустой файл или больше 40 МБ")
+    with Image.open(io.BytesIO(data)) as im:
+        im.verify()
+    d = replace_slot_dir(name)
+    d.mkdir(parents=True, exist_ok=True)
+    ext = Path(filename or "slot.png").suffix.lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+        ext = ".png"
+    for old in d.glob(slot_id + ".*"):
+        old.unlink()
+    (d / f"{slot_id}{ext}").write_bytes(data)
+    return {"ok": True, "slot": slot_id, "file": f"{slot_id}{ext}"}
 
 
 def blank_estimate(n_pages: int, cover: bool = True) -> dict:
@@ -1710,12 +1746,19 @@ def bundle_needs(name: str) -> dict:
     for k in range(1, cur_blanks + 1):
         needs.append({"slot": f"filler:{k}", "kind": "filler", "title": f"Пустое место №{k} — своя картинка",
                       **_prompt_ru_en(series, "", "", w, h, "filler", k)})
+    for sl in _manifest_replace_slots(bid):
+        if sl.get("filled"):
+            continue
+        where = "в начале" if sl.get("role") == "lead" else "перед разворотом"
+        needs.append({"slot": "replace:" + sl["id"], "kind": "filler",
+                      "title": f"Под замену ({where}): {sl['id']}",
+                      **_prompt_ru_en(series, "", "", w, h, "filler")})
     total = tot_on if on else tot_off
     return {"ok": True, "name": name, "id": bid, "chapter_covers": on, "chapters": chs, "page_px": [w, h],
             "pages": base, "fillers": fill, "total": total, "slots_per_sheet": 4,
             "sheets": (total + cur_blanks) // 4, "blanks": cur_blanks,
             "if_on": {"total": tot_on, "blanks": blanks_on, "covers": ncov}, "if_off": {"total": tot_off, "blanks": blanks_off},
-            "needs": needs, "added": _bundle_added(rec),
+            "needs": needs, "added": _bundle_added(rec), "replace_slots": _manifest_replace_slots(bid),
             "note": ("Пустых слотов нет — все 4 места на каждом листе заняты." if not cur_blanks and not needs else
                      f"Не хватает слотов: {cur_blanks}; нужны картинки: {len(needs)}. Пока их нет, места остаются пустыми. "
                      "Добавить больше, чем не хватает, можно кнопкой «Добавить страницу».")}
@@ -1933,6 +1976,8 @@ def bundle_upload_slot(name: str, slot: str, data_b64: str, filename: str | None
         if arg not in rec["chapters"]:
             raise ValueError("нет такой главы в склейке")
         library.save_chapter_cover(CFG["out"], rec["id"], arg, filename or "cover.png", raw)
+    elif kind == "replace":
+        save_replace_slot(rec["id"], arg, raw, filename)
     elif kind in ("filler", "page"):
         from PIL import Image
         import io
@@ -2138,12 +2183,19 @@ def find_item(name: str):
     return find_chapter(name)
 
 
+def replace_slot_dir(name: str) -> Path:
+    """Свои картинки слотов «под замену». Не в папке сборки: пересборка её подменяет."""
+    safe = re.sub(r"[^0-9A-Za-z._-]+", "_", str(name))[:80] or "x"
+    return CFG["out"] / "replace_slots" / safe
+
+
 def build_item(item, opts: Options, log, progress, out_root: Path | None = None, reuse_from: Path | None = None) -> dict:
     root = out_root or CFG["out"]
+    rd = replace_slot_dir(item["id"] if isinstance(item, dict) else item.name)
     if isinstance(item, dict):
         return library.build_bundle_rec(item, CFG["input"], root, opts, log=log, progress=progress, lib_root=CFG["out"],
-                                        reuse_from=reuse_from)
-    return build_chapter(item, root, opts, log=log, progress=progress, reuse_from=reuse_from)
+                                        reuse_from=reuse_from, replace_dir=rd)
+    return build_chapter(item, root, opts, log=log, progress=progress, reuse_from=reuse_from, replace_dir=rd)
 
 
 LAYOUT_JOBS: dict = {}  # key -> job id (идущая сборка в кеш)
@@ -2167,6 +2219,11 @@ def layout_key(item, opts: Options) -> str:
     if up_fp.strip("|"):  # t306: страницы из downloads_up - отдельный ключ сборки
         h.update(f"up:{up_fp}".encode("utf-8"))
     h.update(f"cfg:{cfg_fp()}|code:{CODE_VER}".encode("utf-8"))
+    rd = replace_slot_dir(item["id"] if isinstance(item, dict) else item.name)
+    if rd.is_dir():
+        for p in sorted(x for x in rd.iterdir() if x.is_file()):
+            st = p.stat()
+            h.update(f"slot:{p.name}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8"))
     return h.hexdigest()[:12]
 
 
@@ -5721,6 +5778,10 @@ class H(BaseHTTPRequestHandler):
                 return self._json(bundle_set_covers(str(body["name"]), bool(body.get("on"))))
             if path == "/api/bundle/slot":
                 return self._json(bundle_upload_slot(str(body["name"]), str(body["slot"]), body["data_b64"], body.get("filename")))
+            if path == "/api/replace-slot":
+                import base64 as _b64
+                raw = _b64.b64decode(str(body.get("data_b64") or "").split(",", 1)[-1])
+                return self._json(save_replace_slot(str(body["name"]), str(body["slot"]), raw, body.get("filename")))
             if path == "/api/bundle/extra":
                 return self._json(move_bundle_extra(str(body["name"]), int(body["page"]), int(body.get("dir") or body.get("direction") or 1)))
             if path == "/api/bot-tasks/assemble":

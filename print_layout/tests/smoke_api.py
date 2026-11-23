@@ -63,6 +63,7 @@ def pin_layout(**kw):
         glue_mm=5.0,
         mark_len_mm=2.2,
         mark_offset_mm=0.8,
+        keep_spread_pairs=True,
     )
     base.update(kw)
     return base
@@ -1168,6 +1169,7 @@ def run(tmp: Path):
     align_outer_checks(tmp, api, server, a)
     frame_center_checks(tmp)
     t371_checks()
+    spread_pair_checks()
     t372_checks()
     t376_checks(api)
     upscale_checks(api, server, inp, out, tmp, a, b, base)
@@ -3082,6 +3084,184 @@ def t371_checks():
     s2, f2 = parts(second)
     ok(s1 and f1 and not s2 and not f2,
        f"t371: сгиб и проколы только на листе 1 ({s1}/{f1}), на листе 2 нет ({s2}/{f2})")
+
+
+def spread_pair_checks():
+    """Половинки имя-1/имя-2 остаются на одном развороте. Флаги через pin_layout, не из config.json."""
+    print("== половинки разворота")
+    from print_layout import draft
+    from print_layout import layout as L
+    from PIL import Image
+
+    src = Path(tempfile.mkdtemp(prefix="mp_spread_"))
+
+    def pg(name, color=(30, 30, 30)):
+        p = src / name
+        Image.new("RGB", (40, 60), color).save(p)
+        return p
+
+    a = pg("001.png")
+    b = pg("002.png")
+    c = pg("003.png")
+    h1 = pg("010-1.png", (0, 0, 255))
+    h2 = pg("010-2.png", (255, 0, 0))
+    g1 = pg("011-1.png", (0, 0, 180))
+    g2 = pg("011-2.png", (180, 0, 0))
+    flags = pin_layout(marks="none", size="standard", signature_sheets=1, margin_mm=8,
+                       align_outer=False, corner_numbers=False, page_numbers=False,
+                       keep_spread_pairs=True, spreads_alone=False, glue_mm=0)
+
+    def names(seq):
+        return [p.name for p in seq]
+
+    even, st = L.align_spread_halves([h1, h2], None, mode="sheet", signature_sheets=1, blank_dir=src / "even")
+    ok(st["aligned"] == 1 and st["blanks"] == 0 and st["failed"] == 0 and names(even) == ["010-1.png", "010-2.png"],
+       f"пара уже на чётной позиции: пустых нет {names(even)} {st}")
+    odd, st = L.align_spread_halves([a, h1, h2], None, mode="sheet", signature_sheets=1, blank_dir=src / "odd")
+    ok(st["lead"] == 1 and st["internal"] == 0 and st["blanks"] == 1 and names(odd)[0].startswith("_slot-")
+       and names(odd)[1:] == ["001.png", "010-1.png", "010-2.png"] and st["slots"][0]["filled"] is False
+       and st["slots"][0]["role"] == "lead",
+       f"пара на нечётной позиции: слот под замену в начале {names(odd)} {st}")
+    many, st = L.align_spread_halves([a, h1, h2, g1, g2], None, mode="sheet", signature_sheets=1, blank_dir=src / "many")
+    ok(st["aligned"] == 2 and st["lead"] == 1 and st["internal"] == 0 and names(many) ==
+       ["_slot-lead-1.png", "001.png", "010-1.png", "010-2.png", "011-1.png", "011-2.png"],
+       f"две пары подряд: один слот в начале выравнивает обе {names(many)} {st}")
+    r1, r2 = pg("012-1.png", (0, 80, 0)), pg("012-2.png", (80, 0, 0))
+    three, st = L.align_spread_halves([a, h1, h2, g1, g2, r1, r2], None, mode="sheet", signature_sheets=1,
+                                      blank_dir=src / "three")
+    ok(st["aligned"] == 3 and st["lead"] == 1 and st["internal"] == 0 and st["blanks"] == 1
+       and all(not s["filled"] for s in st["slots"]),
+       f"сдвиг в начале выравнивает три пары одним слотом {names(three)} {st}")
+    rep = src / "repl"
+    rep.mkdir()
+    Image.new("RGB", (40, 60), (0, 180, 0)).save(rep / "lead-1.png")
+    filled, st = L.align_spread_halves([a, h1, h2, g1, g2], None, mode="sheet", signature_sheets=1,
+                                       blank_dir=src / "filled", replace_dir=rep)
+    ok(st["lead"] == 1 and st["slots"][0]["filled"] is True and filled[0] == rep / "lead-1.png",
+       f"слот в начале закрыт своей картинкой {names(filled)} {st['slots']}")
+
+    bound, st = L.align_spread_halves([a, b, c, h1, h2], None, mode="facing", signature_sheets=1,
+                                      blank_dir=src / "sig")
+    at = names(bound).index("010-1.png")
+    openings = set(L.saddle_openings(len(bound), 1))
+    ok(st["failed"] == 0 and names(bound)[at + 1] == "010-2.png" and (at, at + 1) in openings,
+       f"пара на краю тетради (1 лист) переехала на разворот следующей {names(bound)} openings={sorted(openings)}")
+    # Та же формула, что у сборки тетради: при 1 листе разворот (2,3) — это оборот одного листа.
+    flat = list(bound)
+    if len(flat) % 4:
+        flat += [None] * (4 - len(flat) % 4)
+    back = [flat[2], flat[1]]
+    sig2 = flat[4:8]
+    back2 = [sig2[2], sig2[1]]
+    ok({getattr(p, "name", "") for p in back2} == {"010-1.png", "010-2.png"}
+       and "010-1.png" not in {getattr(p, "name", "") for p in back},
+       f"сборка тетради кладёт пару на оборот следующей, не через край { [getattr(p,'name',None) for p in back2] }")
+    ready, st = L.align_spread_halves([a, h1, h2], None, mode="facing", signature_sheets=1, blank_dir=src / "sigok")
+    ok(st["blanks"] == 0 and names(ready) == ["001.png", "010-1.png", "010-2.png"],
+       f"в тетради пара уже на стр. 2–3: пустых нет {st}")
+
+    fuji_blank = L._write_spread_blank(src / "fuji", a)
+    fuji, st = L.align_spread_halves([fuji_blank, a, h1, h2, fuji_blank], None, mode="facing",
+                                     signature_sheets=1, blank_dir=src / "fuji")
+    at = names(fuji).index("010-1.png")
+    ok(st["failed"] == 0 and (at, at + 1) in set(L.saddle_openings(len(fuji), 1)),
+       f"Фудживание: пустая в начале учтена, пара на развороте {names(fuji)} {st}")
+
+    cut = L._groups_cut([a, b, h1, h2], None, True)
+    ok(cut[0] == [h1, h2] and h1 in cut[0] and h2 in cut[0],
+       f"под разрез пара на одной стороне листа {[[p.name for p in g] for g in cut]}")
+    plain = L._groups_cut([a, b, c, pg('004.png')], None, True)
+    ok(plain[0] == [a, c] and plain[1] == [b, pg('004.png')] or [p.name for p in plain[1]] == ["002.png", "004.png"],
+       f"под разрез без пар схема прежняя {[[p.name for p in g] for g in plain]}")
+
+    other, st = L.align_spread_halves([h1, h2], {h1: "гл.1/010-1.png", h2: "гл.2/010-2.png"},
+                                      mode="sheet", signature_sheets=1, blank_dir=src / "ch")
+    ok(st["pairs"] == 0 and names(other) == ["010-1.png", "010-2.png"],
+       "половины разных глав не пара")
+    lost, st = L.align_spread_halves([h1, a, h2], None, mode="sheet", signature_sheets=1, blank_dir=src / "gap")
+    ok(st["failed"] == 1 and st["blanks"] == 0, f"между половинками чужая страница: не выровнять {st}")
+    none, st = L.align_spread_halves([h1, h2], None, mode="none", signature_sheets=1, blank_dir=src / "none")
+    ok(st["failed"] == 1 and st["blanks"] == 0 and names(none) == ["010-1.png", "010-2.png"],
+       "книжный формат и черновик «по одной»: пару не ставим, есть предупреждение")
+
+    wide = pg("wide.png")
+    Image.new("RGB", (80, 40), (10, 10, 10)).save(wide)
+    alone, st = L.align_spread_halves([wide, h1, h2], None, mode="sheet", signature_sheets=1,
+                                      blank_dir=src / "wide", reset_wide=True)
+    ok(st["blanks"] == 0 and names(alone) == ["wide.png", "010-1.png", "010-2.png"],
+       f"развороты отдельно: широкий кадр начинает лист, пара следом без пустой {names(alone)}")
+
+    # Склейка из трёх глав: у первой и третьей пара после страницы, у второй пара с начала.
+    # Одного сдвига тома мало — перед третьей главой свой слот, внутри глав пусто.
+    lab3 = {a: "гл.1/001.png", h1: "гл.1/010-1.png", h2: "гл.1/010-2.png",
+            g1: "гл.2/020-1.png", g2: "гл.2/020-2.png",
+            b: "гл.3/001.png", r1: "гл.3/030-1.png", r2: "гл.3/030-2.png"}
+    mix, st = L.align_spread_halves([a, h1, h2, g1, g2, b, r1, r2], lab3, mode="sheet",
+                                    signature_sheets=1, blank_dir=src / "mix")
+    mix_names = names(mix)
+    places = [w["place"] for w in st["where"]]
+    ok(st["aligned"] == 3 and st["internal"] == 0 and st["failed"] == 0
+       and "начало тома" in places and any(p.startswith("перед главой гл.3") for p in places)
+       and not any(p.startswith("внутри") for p in places)
+       and mix_names.index("011-1.png") % 2 == 0 and mix_names.index("012-1.png") % 2 == 0
+       and mix_names.index("010-1.png") % 2 == 0,
+       f"три главы, разный сдвиг на границах, без вставок внутрь {mix_names} {st['where']}")
+    warn3 = " ".join(L.spread_pair_warnings(st))
+    ok("начало тома:" in warn3 and "перед главой гл.3:" in warn3 and "внутри главы" not in warn3,
+       f"предупреждение перечисляет границы глав {warn3}")
+    # Конфликт чётности внутри одной главы: сдвиг перед главой собирает только одну пару.
+    clash, st = L.align_spread_halves([h1, h2, a, g1, g2], {h1: "гл.2/010-1.png", h2: "гл.2/010-2.png",
+                                                           a: "гл.2/001.png", g1: "гл.2/011-1.png", g2: "гл.2/011-2.png"},
+                                      mode="sheet", signature_sheets=1, blank_dir=src / "clash")
+    warn_c = " ".join(L.spread_pair_warnings(st))
+    gap_at = names(clash).index("011-1.png") - 1
+    ok(st["aligned"] == 2 and st["internal"] == 1 and "гл.2" in (st.get("conflicts") or [])
+       and names(clash)[gap_at].startswith("_slot-") and "010-1.png" in names(clash)
+       and names(clash).index("010-1.png") % 2 == 0,
+       f"конфликт внутри главы: слот перед второй парой {names(clash)} {st['where']}")
+    ok("внутри главы гл.2" in warn_c and "разной чётности" in warn_c,
+       f"предупреждение о конфликте внутри главы {warn_c}")
+    dpages, st = L.align_spread_halves([a, h1, h2], None, mode="sheet", signature_sheets=1, blank_dir=src / "draft")
+    sheets = draft.impose([False] * len(dpages), 1, "spreads", True)
+    _seq, spreads = draft.simulate(sheets, True)
+    ih1, ih2 = names(dpages).index("010-1.png"), names(dpages).index("010-2.png")
+    together = [sp for sp in spreads if sp["left"] and sp["right"] and {sp["left"][0], sp["right"][0]} == {ih1, ih2}]
+    ok(st["blanks"] == 1 and len(together) == 1 and together[0]["right"][0] == ih1 and together[0]["left"][0] == ih2,
+       f"черновик RTL: -1 справа, -2 слева, один разворот {st} {[ (sp['left'], sp['right']) for sp in spreads ]}")
+
+    def sheet_has(man):
+        hit = []
+        for s in man["sheet_list"]:
+            blob = " ".join(s.get("pages") or [])
+            visual = " ".join(s.get("left_to_right") or [])
+            if "010-1" in blob and "010-2" in blob:
+                hit.append(visual)
+        return hit
+
+    with tempfile.TemporaryDirectory() as td:
+        o = L.Options(imposition="normal", rtl=True, **flags)
+        man = L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=[a, h1, h2], name="spread")
+        warn = " ".join(man.get("warnings") or [])
+        hit = sheet_has(man)
+        slots = man.get("replace_slots") or []
+        ok("в начале 1 стр." in warn and "слотов под замену 1" in warn and "рядом 1 пар" in warn
+           and hit and "010-2" in hit[0].split()[0] and "010-1" in hit[0]
+           and slots and slots[0]["role"] == "lead" and slots[0]["filled"] is False,
+           f"сборка: вариант сдвига и слот под замену {warn} {hit} {slots}")
+    with tempfile.TemporaryDirectory() as td:
+        o = L.Options(imposition="normal", rtl=True, **{**flags, "keep_spread_pairs": False})
+        man = L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=[a, h1, h2], name="spread")
+        warn = " ".join(man.get("warnings") or [])
+        first = " ".join((man["sheet_list"][0].get("pages") or []))
+        ok("половинки разворота" not in warn and "010-1" in first and "010-2" not in first,
+           f"опция выключена: пустая не вставляется {warn} {first}")
+    with tempfile.TemporaryDirectory() as td:
+        o = L.Options(imposition="saddle", rtl=True, **flags)
+        man = L.build_chapter(src, Path(td), o, log=lambda *a: None, pages=[a, b, c, h1, h2], name="spread")
+        warn = " ".join(man.get("warnings") or [])
+        hit = sheet_has(man)
+        ok("рядом 1 пар" in warn and "слотов под замену" in warn and "листов" in warn and hit,
+           f"тетрадь: предупреждение и обе половины на одном листе {warn} {hit}")
 
 
 def force_layout_checks():
