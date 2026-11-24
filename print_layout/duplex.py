@@ -128,6 +128,61 @@ def split(sel: list[int], back_order: str = "forward") -> dict:
             "front_sheets": [x for x in fronts if x], "back_sheets": [x for x in backs if x]}
 
 
+def _sheet_word(n: int) -> str:
+    n10, n100 = abs(n) % 10, abs(n) % 100
+    if n10 == 1 and n100 != 11:
+        return "лист"
+    if 2 <= n10 <= 4 and not 12 <= n100 <= 14:
+        return "листа"
+    return "листов"
+
+
+def _nums(xs: list[int]) -> str:
+    return ", ".join(str(x) for x in xs) if xs else "—"
+
+
+def selection_plan(sides: list[int], back_order: str = "forward") -> dict:
+    """Выбранные стороны сборки (нечёт — лицо, чёт — оборот) -> что печатать.
+
+    Обе стороны есть в выборе: как обычный ручной дуплекс (сначала лица, после переворота обороты).
+    Порядок оборота берётся из переданного back_order и здесь не записывается.
+    Только лица или только обороты: печатается эта сторона, без второй и без ожидания переворота.
+    """
+    if back_order not in ("forward", "reverse"):
+        back_order = "forward"
+    clean = sorted({int(x) for x in sides if int(x) > 0})
+    if not clean:
+        raise ValueError("не выбрано ни одной стороны")
+    fronts = [i for i in clean if i % 2 == 1]
+    backs = [i for i in clean if i % 2 == 0]
+    front_leaves = [(i + 1) // 2 for i in fronts]
+    back_leaves = [(i + 1) // 2 for i in backs]
+    leaves = sorted(set(front_leaves) | set(back_leaves))
+    paper = f"{len(leaves)} {_sheet_word(len(leaves))}"
+    if fronts and backs:
+        kind = "both"
+        sp = split(clean, back_order)
+        order = "с последнего листа" if back_order == "reverse" else "в порядке лиц"
+        summary = (f"{paper}: сначала лица ({_nums(front_leaves)}), "
+                   f"после подтверждения переворота обороты ({_nums(back_leaves)}), {order}")
+        notes = list(sp["notes"])
+    elif fronts:
+        kind = "front"
+        sp = None
+        summary = f"{paper}: только лица ({_nums(front_leaves)})"
+        notes = []
+    else:
+        kind = "back"
+        sp = None
+        order = "с последнего листа" if back_order == "reverse" else "в прямом порядке"
+        summary = f"{paper}: только обороты ({_nums(back_leaves)}), {order}"
+        notes = []
+    return {"kind": kind, "sides": clean, "leaves": leaves, "front_leaves": front_leaves,
+            "back_leaves": back_leaves, "paper": len(leaves), "back_order": back_order,
+            "notes": notes, "summary": summary,
+            "split": {k: sp[k] for k in ("fronts", "backs", "front_sheets", "back_sheets")} if sp else None}
+
+
 def instruction(st: dict, n_paper: int) -> str:
     if st.get("back_order") == "reverse":
         how = ("Возьмите пачку из выходного лотка, НЕ меняя порядок листов, переверните её напечатанной стороной "

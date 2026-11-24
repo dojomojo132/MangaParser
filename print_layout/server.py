@@ -6191,7 +6191,50 @@ class H(BaseHTTPRequestHandler):
                 op = body.get("op") or "info"
                 if op == "info":
                     return self._json({"ok": True, **reprint_info(dname, man, out)})
-                plan0 = reprint_plan(dname, man, out, body.get("side") or "back", body.get("leaves") or [], printer=body.get("printer"))
+                side_sel = body.get("sides")
+                selp = None
+                if side_sel is not None:
+                    from . import duplex as _dxsel
+                    have = {int(s["index"]) for s in man.get("sheet_list") or []}
+                    picked = []
+                    for x in side_sel:
+                        try:
+                            n = int(x)
+                        except (TypeError, ValueError):
+                            continue
+                        if n in have and n not in picked:
+                            picked.append(n)
+                    try:
+                        selp = _dxsel.selection_plan(picked, _dxsel.effective_settings(body.get("printer"))["back_order"])
+                    except ValueError as e:
+                        return self._json({"ok": False, "error": str(e), "message": str(e)}, 400)
+                    if selp["kind"] == "both":
+                        if op == "preview":
+                            st = _dxsel.effective_settings(body.get("printer"))
+                            return self._json({"ok": True, **selp,
+                                               "instruction": _dxsel.instruction(st, selp["paper"])})
+                        if op != "print":
+                            return self._json({"error": "op: info|preview|print"}, 400)
+                        dry = bool(body.get("dry_run", True)) or CFG["force_dry"]
+                        blk = pending_ack_block(body, bool(body.get("dry_run", True)))
+                        if blk:
+                            return self._json(*blk)
+                        nm = dname.split("/")[1] if dname.startswith("_cache/") else dname
+                        r = duplex_print(dname, selp["sides"], "manual", "front", dry, printer=_prn,
+                                         origin="допечатка", title=item_title(library.load(CFG["out"]), nm),
+                                         popts=print_opts_from(body))
+                        return self._json({"ok": True, **selp, **r})
+                    side = selp["kind"]
+                    leaves = selp["front_leaves"] if side == "front" else selp["back_leaves"]
+                else:
+                    side = body.get("side") or "back"
+                    leaves = body.get("leaves") or []
+                plan0 = reprint_plan(dname, man, out, side, leaves, printer=body.get("printer"))
+                if selp:
+                    plan0["summary"] = selp["summary"]
+                    plan0["kind"] = selp["kind"]
+                    plan0["front_leaves"] = selp["front_leaves"]
+                    plan0["back_leaves"] = selp["back_leaves"]
                 if op == "preview":
                     return self._json({"ok": True, **plan0})
                 if op != "print":
