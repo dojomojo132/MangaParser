@@ -160,6 +160,15 @@ def run_url(url: str, rtl: bool = False, marks: str = "through", target: str = "
         ch.update(chapter_dir=str(chapter_dir), pages=len(pages), downloaded=dl["downloaded"],
                   skipped_existing=dl["skipped"])
         log(f"  скачано {dl['downloaded']}, уже было {dl['skipped']}, всего {len(pages)} стр. -> {chapter_dir}")
+        if dl.get("missing"):
+            msg = dl.get("incomplete_message") or "глава скачана не полностью"
+            ch.update(incomplete=True, missing_pages=dl["missing"], message=msg)
+            log("  " + msg)
+            if not pages:
+                ch.update(status="error", error="incomplete")
+                with state_lock:
+                    worst = "error"
+                return
         is_webtoon, tall = webtoon_check(pages)
         if is_webtoon:
             ch.update(status="webtoon", error="webtoon", message="вебтун, раскладка A4 пока не поддержана "
