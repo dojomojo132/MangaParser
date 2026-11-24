@@ -244,13 +244,21 @@ def execute(project: str, volumes: list[str] | None = None, input_root: Path = D
                 library.register(Path(dl["folder"]), out_root)
                 n_pages = len(list_pages(Path(dl["folder"]))) if Path(dl["folder"]).is_dir() else 0
                 if not n_pages:  # честно: глава без страниц — не «скачано»
+                    msg = "скачано 0 страниц (вход/донат/сайт не отдал картинки)"
+                    if dl.get("missing"):
+                        msg += "; " + (dl.get("incomplete_message") or "глава скачана не полностью")
                     with box:
-                        res["failed"].append(dict(e, folder=meta.folder, message="скачано 0 страниц (вход/донат/сайт не отдал картинки)"))
+                        res["failed"].append(dict(e, folder=meta.folder, message=msg, missing_pages=dl.get("missing") or []))
                     log("  0 страниц — считаю ошибкой")
                     continue
+                entry = dict(e, folder=meta.folder, pages=dl["pages"], got=dl["downloaded"],
+                             skipped_pages=dl["skipped"])
+                if dl.get("missing"):
+                    entry["incomplete"] = True
+                    entry["missing_pages"] = dl["missing"]
+                    entry["message"] = dl.get("incomplete_message") or "глава скачана не полностью"
                 with box:
-                    res["downloaded"].append(dict(e, folder=meta.folder, pages=dl["pages"], got=dl["downloaded"],
-                                                  skipped_pages=dl["skipped"]))
+                    res["downloaded"].append(entry)
         except AuthRequired as ex:
             info = ex.info() if hasattr(ex, "info") else {}
             why = "платная/донат" if info.get("reason") == "paid" else "нужен вход"

@@ -1307,6 +1307,51 @@ def bundle_empty_chapters(rec: dict, lib: dict | None) -> list:
     return out
 
 
+def _missing_pages(folder: Path) -> list[int]:
+    """Номера страниц из .missing_pages.json (глава скачана не целиком)."""
+    data = _read_json(Path(folder) / ".missing_pages.json") if folder else None
+    if not isinstance(data, dict):
+        return []
+    out = []
+    for n in data.get("missing") or []:
+        try:
+            out.append(int(n))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _mark_incomplete(info: dict, folders: list[tuple[str, Path]]) -> None:
+    """Панель: глава неполная, со списком пропущенных номеров."""
+    notes = []
+    flat: list[int] = []
+    per = []
+    many = len(folders) > 1
+    for label, folder in folders:
+        if not isinstance(folder, Path) or not folder.is_dir():
+            continue
+        miss = _missing_pages(folder)
+        if not miss:
+            continue
+        per.append({"chapter": label, "missing": miss})
+        flat.extend(miss)
+        nums = ", ".join(str(n) for n in miss)
+        if many:
+            notes.append(f"глава скачана не полностью ({label}): пропущены страницы {nums}")
+        else:
+            notes.append(f"глава скачана не полностью: пропущены страницы {nums}")
+    if not notes:
+        return
+    info["incomplete"] = True
+    info["missing_pages"] = flat
+    info["missing_by_chapter"] = per
+    warns = list(info.get("warnings") or [])
+    for note in reversed(notes):
+        if note not in warns:
+            warns.insert(0, note)
+    info["warnings"] = warns
+
+
 def chapter_info(d, full: bool = False, lib: dict | None = None, rel: str | None = None) -> dict:
     """Глава (Path папки) или склейка (dict из library.bundles) -> сводка для UI."""
     is_bundle = isinstance(d, dict)
@@ -1411,6 +1456,7 @@ def chapter_info(d, full: bool = False, lib: dict | None = None, rel: str | None
                                             "face": s.get("face"), "png": db + quote(s["png"]),
                                             "preview": db + quote(s["preview"]), "dpi": [], "spreads": [],
                                             "problems": []} for s in dm["sheet_list"]]
+    _mark_incomplete(info, [(name, d)] if not is_bundle else [(p.name, p) for p in bundle_dirs(rec)])
     try:  # направление чтения: сайт против сборки (для пометки в карточке и списке)
         from . import reading as rdg
         summ = rdg.site_summary(bundle_dirs(rec) if is_bundle else [d])

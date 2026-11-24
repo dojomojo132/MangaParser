@@ -23,6 +23,9 @@ from .. import auth
 from .base import (Adapter, AuthRequired, ChapterMeta, HttpError, NeedChapter, PageRef, PaidChapter, SourceError,
                    http_get, http_text, in_spec, num, parse_spec, reading_by_pages, reading_for, slugify)
 
+# Без avif: img2h.hentaicdn.org на *.jpg отвечает image/avif с чёрной правой частью.
+IMAGE_ACCEPT = "image/webp,image/jpeg,image/*;q=0.8"
+
 DOMAIN = "mangalib.me"
 SITE = "https://mangalib.me"
 APIS = ["https://api.cdnlibs.org/api", "https://api2.mangalib.me/api"]
@@ -135,6 +138,21 @@ def _servers(cfg: LibSite = MANGALIB) -> list[str]:
             order.append(u)
     c.update(at=time.time(), list=order)
     return order
+
+
+def _prefer_img3h(servers: list[str]) -> list[str]:
+    """img3h отдаёт целый JPEG того же размера. img2h на *.jpg часто отдаёт битый AVIF — не первым."""
+    def rank(pair: tuple[int, str]) -> tuple[int, int]:
+        i, url = pair
+        host = url.lower()
+        if "img3h" in host:
+            group = 0
+        elif "img2h" in host:
+            group = 2
+        else:
+            group = 1
+        return (group, i)
+    return [url for _, url in sorted(enumerate(servers), key=rank)]
 
 
 def _parts(url: str, cfg: LibSite = MANGALIB) -> tuple[str, str | None, str | None, str | None]:
@@ -299,24 +317,35 @@ class MangaLib(Adapter):
             else:
                 urls = [s + path for s in servers]
             ext = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else None
-            out.append(PageRef(i, urls[0], {"Referer": self.cfg.site + "/", "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"},
+            out.append(PageRef(i, urls[0], {"Referer": self.cfg.site + "/", "Accept": IMAGE_ACCEPT},
                                fallback_urls=urls[1:], ext=ext if ext in ("jpg", "jpeg", "png", "webp", "gif", "avif") else None,
                                width=p.get("width"), height=p.get("height")))
-        if servers and servers[0] == self.cfg.fallback_servers.get("compress") or (servers and "img3" in servers[0]):
+        compress = (self.cfg.fallback_servers or {}).get("compress")
+        originals = {self.cfg.fallback_servers.get("main"), self.cfg.fallback_servers.get("secondary")} - {None, ""}
+        # img3h у hentailib — и secondary, и compress, и как раз отдаёт целые JPEG. Это не «ужатый запасной».
+        if servers and compress and servers[0] == compress and compress not in originals:
             meta.warnings.append("серверы оригиналов недоступны — качаю ужатые картинки (compress, ~2000 px)")
         return out
 
     def _working_servers(self, sample: str) -> list[str]:
-        """Порядок серверов: первый, что отдал пробную страницу (оригиналы бывают закрыты для части сетей)."""
-        servers = _servers(self.cfg)
+        """Порядок серверов: первый, что отдал пробную страницу, но img3h раньше img2h.
+
+        Проба в 1 КБ не декодирует кадр. AVIF (ftypavif / image/avif) пропускается:
+        у img2h это HTTP 200, а картинка с чёрной правой частью.
+        """
+        servers = _prefer_img3h(_servers(self.cfg))
         if not sample or sample.startswith("http"):
             return servers
         path = "/" + sample.lstrip("/")
+        headers = {"Referer": self.cfg.site + "/", "Range": "bytes=0-1023", "Accept": IMAGE_ACCEPT}
         for i, s in enumerate(servers):
             try:
-                _d, ct = http_get(s + path, {"Referer": self.cfg.site + "/", "Range": "bytes=0-1023"}, timeout=20, limit=4 * 2**20)
+                data, ct = http_get(s + path, headers, timeout=20, limit=4 * 2**20)
+                ct = (ct or "").split(";")[0].strip().lower()
+                if ct == "image/avif" or b"ftypavif" in data[:64] or b"ftypavis" in data[:64]:
+                    continue
                 if ct.startswith("image/") or ct in ("application/octet-stream", ""):
-                    return servers[i:] + servers[:i]
+                    return _prefer_img3h(servers[i:] + servers[:i])
             except (HttpError, OSError, SourceError):
                 continue
         return servers
