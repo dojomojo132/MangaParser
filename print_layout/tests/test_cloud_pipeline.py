@@ -8,6 +8,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -309,6 +310,114 @@ class CloudPipelineTests(unittest.TestCase):
         names = re.findall(br'filename="([^"]+)"', http.posts()[0]["data"])
         self.assertEqual(len(names), 2)
         self.assertEqual(len(set(names)), 2)
+
+    def test_parallel_default_is_two_and_does_not_touch_backend(self):
+        self.assertEqual(cloud_pipeline.cloud_parallel({"pipeline": {}}), 2)
+        self.assertEqual(cloud_pipeline.cloud_parallel({"pipeline": {"backend": "local"}}), 2)
+        self.assertEqual(cloud_pipeline.cloud_parallel({"pipeline": {"cloud_parallel": 9}}), 8)
+        self.assertEqual(cloud_pipeline.cloud_parallel({"pipeline": {"cloud_parallel": 0}}), 1)
+        self.assertEqual(pipeline.backend_name({"pipeline": {}}), "local")
+
+    def test_next_chapter_is_submitted_while_the_first_still_runs(self):
+        a = self._chapter("a")
+        b = self._chapter("b")
+        (b / "001.png").write_bytes(self.png)
+        state = {"posts": 0}
+        release = threading.Event()
+        lock = threading.Lock()
+
+        def http(method, url, headers, data, timeout):
+            path = urllib.parse.urlparse(url).path
+            if path == "/health":
+                return 200, json.dumps({"ok": True, "presets": ["samsung-laser"]}).encode()
+            if path == "/v1/jobs" and method == "POST":
+                with lock:
+                    state["posts"] += 1
+                    n = state["posts"]
+                    if n >= 2:
+                        release.set()
+                return 202, json.dumps({"job_id": f"j{n}", "status": "queued", "total": 1}).encode()
+            m = re.fullmatch(r"/v1/jobs/(j\d+)", path)
+            if m and method == "GET":
+                if m.group(1) == "j1":
+                    release.wait(3)
+                return 200, json.dumps({
+                    "status": "done", "sources_done": 1, "total": 1, "finals_ready": 1,
+                    "final_pages": ["001"],
+                }).encode()
+            if path.endswith(".png"):
+                return 200, self.png
+            return 404, b"{}"
+
+        errors = []
+
+        def run(folder, chapter):
+            try:
+                self._run([folder / "001.png"], chapter=chapter, http=http)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=run, args=(a, "a")),
+            threading.Thread(target=run, args=(b, "b")),
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(5)
+        self.assertFalse(any(th.is_alive() for th in threads))
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(state["posts"], 2)
+
+    def test_chapter_pool_starts_the_next_before_the_current_finishes(self):
+        started = []
+        inflight = {"n": 0, "max": 0}
+        lock = threading.Lock()
+        release = [threading.Event() for _ in range(3)]
+
+        def run_one(i):
+            with lock:
+                started.append(i)
+                inflight["n"] += 1
+                inflight["max"] = max(inflight["max"], inflight["n"])
+            release[i].wait(3)
+            with lock:
+                inflight["n"] -= 1
+            return i
+
+        holder = threading.Thread(target=lambda: cloud_pipeline.run_cloud_chapters(3, 2, run_one))
+        holder.start()
+        t0 = time.time()
+        while len(started) < 2 and time.time() - t0 < 2:
+            time.sleep(0.02)
+        time.sleep(0.1)
+        self.assertEqual(sorted(started), [0, 1])
+        self.assertEqual(inflight["max"], 2)
+        release[0].set()
+        t0 = time.time()
+        while 2 not in started and time.time() - t0 < 2:
+            time.sleep(0.02)
+        self.assertIn(2, started)
+        release[1].set()
+        release[2].set()
+        holder.join(3)
+        self.assertFalse(holder.is_alive())
+
+    def test_chapter_pool_does_not_start_the_rest_after_cancel(self):
+        flag = {"stop": False}
+        started = []
+
+        def run_one(i):
+            started.append(i)
+            if i == 0:
+                flag["stop"] = True
+            time.sleep(0.05)
+            return i
+
+        with self.assertRaises(RuntimeError) as caught:
+            cloud_pipeline.run_cloud_chapters(4, 1, run_one, cancelled=lambda: flag["stop"])
+        self.assertIn("отменено", str(caught.exception))
+        self.assertEqual(started, [0])
 
     def test_cancel_and_local_backend_do_not_call_cloud(self):
         folder = self._chapter()
