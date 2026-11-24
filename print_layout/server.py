@@ -4091,6 +4091,8 @@ def _progress(job):
 # Видеокарта, процессор и лёгкая работа — разные полосы: они идут одновременно,
 # если это разные тайтлы. В одном тайтле задания остаются друг за другом.
 # Внутри полосы — по одному: два апскейла или две сборки листов не стартуют вместе.
+# Облачная обработка — отдельная полоса: пока задание считается, следующие из очереди
+# уже создаются в сервисе (не больше cloud_parallel, по умолчанию 2 при 8 GPU).
 # Раскладка — всегда полоса процессора, даже если страницы ещё не в кеше:
 # она стартует рядом с чужой обработкой. Движок видеокарты один (upscale.ENGINE_LOCK):
 # второй запуск ждёт конца текущего прогона, а не всей чужой очереди.
@@ -4120,8 +4122,23 @@ def _scope_keys(names, projects) -> list:
     return seen
 
 
+def _is_cloud_job(job) -> bool:
+    """Задание обработки, которое считает manga-pipeline-api, а не местную видеокарту."""
+    return (job or {}).get("kind") == "process" and (job or {}).get("backend") == "cloud"
+
+
+def _cloud_limit() -> int:
+    try:
+        from .cloud_pipeline import cloud_parallel
+        return cloud_parallel()
+    except Exception:  # noqa: BLE001
+        return 2
+
+
 def _resources_for(job) -> list:
     kind = job.get("kind")
+    if _is_cloud_job(job):
+        return ["cloud"]
     if kind in ("upscale", "process"):
         return ["gpu"]
     # Раскладка не занимает полосу видеокарты. Необработанные страницы она досчитает
@@ -4140,18 +4157,27 @@ def _prepare_job(job) -> None:
 
 
 def _scope_waiting(job_id) -> bool:
-    """Впереди в том же тайтле ещё есть задание (идёт или ждёт)."""
-    scope = set((JOBS.get(job_id) or {}).get("scope") or [])
+    """Впереди в том же тайтле ещё есть задание (идёт или ждёт).
+
+    Два облачных задания одного тайтла друг друга не держат: их страницы разные,
+    а пауза между ними гасит GPU. Локальная обработка по-прежнему ждёт свой тайтл.
+    """
+    me = JOBS.get(job_id) or {}
+    scope = set(me.get("scope") or [])
     if not scope:
         return False
+    me_cloud = _is_cloud_job(me)
     for jid in PROC_WAIT:
         if jid == job_id:
             return False
         other = JOBS.get(jid) or {}
         if other.get("cancel"):
             continue
-        if scope & set(other.get("scope") or []):
-            return True
+        if not (scope & set(other.get("scope") or [])):
+            continue
+        if me_cloud and _is_cloud_job(other):
+            continue
+        return True
     return False
 
 
@@ -4162,8 +4188,16 @@ def _lane_blocked(job_id) -> bool:
         return False
     need = set(job.get("resources") or ["cpu"])
     busy = set()
+    cloud_running = 0
     for jid in PROC_RUN:
-        busy |= set((JOBS.get(jid) or {}).get("resources") or [])
+        res = set((JOBS.get(jid) or {}).get("resources") or [])
+        busy |= res
+        if "cloud" in res:
+            cloud_running += 1
+    if "cloud" in need:
+        if cloud_running >= _cloud_limit():
+            return True
+        need = need - {"cloud"}
     if need & busy:
         return True
     if _scope_waiting(job_id):
@@ -4174,7 +4208,10 @@ def _lane_blocked(job_id) -> bool:
         other = JOBS.get(jid) or {}
         if other.get("cancel") or jid in PROC_RUN:
             continue
-        if need & set(other.get("resources") or []):
+        other_res = set(other.get("resources") or [])
+        if "cloud" in (job.get("resources") or []) and "cloud" in other_res:
+            return True  # очередь облака сохраняет порядок, лимит проверяется выше
+        if need & other_res:
             # Раньше встали в ту же полосу. Пропускаем только если их держит свой тайтл,
             # а эта полоса уже свободна — иначе сборка другого тайтла не обгонит чужой апскейл.
             if not _scope_waiting(jid):
@@ -5209,7 +5246,70 @@ def proc_start(names: list, from_scratch: bool = False, confirm: bool = False, f
         res = {"ok": True, "pages": 0, "from_cache": 0, "computed": 0, "items": [], "from_scratch": bool(from_scratch)}
         written: list = []
         base = 0
+
+        def _cloud_many():
+            from .cloud_pipeline import cloud_parallel, run_cloud_chapters
+            slots = cloud_parallel()
+            log_lock = threading.Lock()
+
+            def clog(*x):
+                with log_lock:
+                    job["log"].append(" ".join(map(str, x)))
+
+            clog(f"облако: в очереди {len(plan)} глав, одновременно до {slots}")
+            done_at = [0] * len(plan)
+            plock = threading.Lock()
+
+            def stopped():
+                return bool(job.get("cancel") or job.get("cloud_stop"))
+
+            def run_one(i):
+                _n, nm, files = plan[i]
+
+                def prog(stage, d, t, _i=i, _nm=nm):
+                    with plock:
+                        done_at[_i] = d
+                        job.update(stage=stage, done=sum(done_at), total=total, ch_i=_i + 1,
+                                   ch_n=len(plan), ch_label=_nm, paused=bool(job.get("pause")))
+
+                prog.stages = lambda rows: job.update(stages=list(rows or []), paused=bool(job.get("pause")))
+                try:
+                    return pipeline.process_files(
+                        files, chapter=nm, from_scratch=bool(from_scratch), log=clog, progress=prog,
+                        cancelled=stopped, skip_legacy=True, control=ctrl,
+                    )
+                except Exception as exc:
+                    job["cloud_error"] = exc
+                    job["cloud_stop"] = True
+                    raise
+
+            return run_cloud_chapters(len(plan), slots, run_one, cancelled=lambda: bool(job.get("cancel")))
+
         try:
+            if job.get("backend") == "cloud" and not from_stage and len(plan) > 1:
+                try:
+                    parts = _cloud_many()
+                except RuntimeError as e:
+                    if "отменено" not in str(e):
+                        raise
+                    err = job.get("cloud_error")
+                    if err is not None and "отменено" not in str(err):
+                        raise err
+                    res["stopped"] = True
+                    res["seconds"] = round(time.time() - t0, 1)
+                    log("остановка: готовые страницы в кеше")
+                    return res
+                for (_n, nm, _files), recs in zip(plan, parts):
+                    recs = recs or []
+                    written.extend(recs)
+                    hits = sum(1 for r in recs if (r.get("cache") or {}).get("index") == "hit")
+                    res["items"].append({"chapter": nm, "records": len(recs), "from_cache": hits})
+                    res["pages"] += len(recs)
+                    res["from_cache"] += hits
+                    res["computed"] += len(recs) - hits
+                res["seconds"] = round(time.time() - t0, 1)
+                log(f"обработка: {res['pages']} стр., из кеша {res['from_cache']}, посчитано {res['computed']}, {res['seconds']} с")
+                return res
             for i, (n, nm, files) in enumerate(plan, 1):
                 job.update(ch_i=i, ch_n=len(plan), ch_label=nm)
 

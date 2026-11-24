@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 import uuid
 import urllib.error
@@ -30,6 +31,11 @@ Image.MAX_IMAGE_PIXELS = None
 
 DEFAULT_BASE = "https://vgumen7--manga-pipeline-api-api.us-east.modal.run"
 MAX_UPLOAD = 80 * 1024 * 1024
+# Сервис поднимает до 8 GPU. Одна глава их занимает. Два задания сразу прячут холодный
+# старт: следующее создаётся и грузится, пока текущее ещё считается. Больше двух
+# делит те же 8 контейнеров и не ускоряет очередь.
+CLOUD_PARALLEL_DEFAULT = 2
+CLOUD_PARALLEL_MAX = 8
 ALLOWED_SUFFIX = {".png", ".jpg", ".jpeg", ".webp", ".avif", ".bmp", ".tif", ".tiff"}
 LOCAL_HINT = "Можно переключить «Где обрабатывать» на «дома» и посчитать на этом ПК."
 _SOURCE_META = {
@@ -83,6 +89,70 @@ def token_paths() -> list[Path]:
             seen.add(key)
             uniq.append(p)
     return uniq
+
+
+def cloud_parallel(cfg: dict | None = None) -> int:
+    """Сколько облачных заданий обработки держать одновременно. Настройку backend не меняет."""
+    raw = None
+    if cfg is not None:
+        raw = (cfg.get("pipeline") or {}).get("cloud_parallel")
+    else:
+        try:
+            raw = (pipeline._read_full_config().get("pipeline") or {}).get("cloud_parallel")
+        except Exception:  # noqa: BLE001
+            raw = None
+    try:
+        n = CLOUD_PARALLEL_DEFAULT if raw is None else int(raw)
+    except (TypeError, ValueError):
+        n = CLOUD_PARALLEL_DEFAULT
+    return max(1, min(CLOUD_PARALLEL_MAX, n))
+
+
+def run_cloud_chapters(count: int, limit: int, run_one, cancelled=None) -> list:
+    """Запускает run_one(i) для i=0..count-1, не больше limit одновременно.
+
+    Следующая глава уходит в облако, пока предыдущие ещё считаются. Отмена не стартует
+    оставшиеся. Первая ошибка останавливает новые старты и пробрасывается, когда
+    уже начатые вызовы вернулись.
+    """
+    count = int(count)
+    if count <= 0:
+        return []
+    limit = max(1, min(int(limit), count))
+    slots: list = [None] * count
+    nxt = {"i": 0}
+    error: list = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        while True:
+            if (cancelled and cancelled()) or error:
+                return
+            with lock:
+                if error or (cancelled and cancelled()):
+                    return
+                i = nxt["i"]
+                if i >= count:
+                    return
+                nxt["i"] = i + 1
+            try:
+                slots[i] = run_one(i)
+            except Exception as exc:  # noqa: BLE001 — наружу уходит первая
+                with lock:
+                    if not error:
+                        error.append(exc)
+                return
+
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(limit)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    if error:
+        raise error[0]
+    if cancelled and cancelled() and any(slot is None for slot in slots):
+        raise RuntimeError("отменено")
+    return slots
 
 
 def load_token() -> str:

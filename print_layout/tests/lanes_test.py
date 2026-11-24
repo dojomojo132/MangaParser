@@ -209,6 +209,88 @@ def test_layout_is_cpu_lane_and_starts_during_gpu():
     assert wait_state(jg), jg
 
 
+def test_cloud_jobs_overlap_and_keep_a_limit():
+    """Пока облачное задание считается, следующее из очереди уже стартует. Третье ждёт свободный слот."""
+    reset()
+    old = server._cloud_limit
+    server._cloud_limit = lambda: 2
+    try:
+        gates = [threading.Event(), threading.Event(), threading.Event()]
+        started = []
+        lock = threading.Lock()
+
+        def make(i):
+            def fn():
+                with lock:
+                    started.append(i)
+                gates[i].wait(3)
+                return {"ok": True}
+            return fn
+
+        jobs = []
+        for i in range(3):
+            _jid, job = server.new_job("process")
+            job.update(backend="cloud", nolock=True, names=[f"c{i}"], scope=["title-a"])
+            server.run_job(job, make(i))
+            jobs.append(job)
+        t0 = time.time()
+        while len(started) < 2 and time.time() - t0 < 2:
+            time.sleep(0.02)
+        time.sleep(0.25)
+        assert sorted(started) == [0, 1], started
+        assert jobs[2].get("stage") == "queued", jobs[2]
+        gates[0].set()
+        t0 = time.time()
+        while 2 not in started and time.time() - t0 < 2:
+            time.sleep(0.02)
+        assert 2 in started, started
+        gates[1].set()
+        gates[2].set()
+        assert all(wait_state(j) for j in jobs)
+        assert server._resources_for({"kind": "process", "backend": "cloud"}) == ["cloud"]
+        assert server._resources_for({"kind": "process", "backend": "local"}) == ["gpu"]
+        assert server._resources_for({"kind": "process"}) == ["gpu"]
+    finally:
+        server._cloud_limit = old
+
+
+def test_cancel_queued_cloud_job():
+    reset()
+    old = server._cloud_limit
+    server._cloud_limit = lambda: 1
+    gate = threading.Event()
+    ran = []
+    try:
+        def hold():
+            gate.wait(3)
+            return {"ok": True}
+
+        def nxt():
+            ran.append("ran")
+            return {"ok": True}
+
+        _jid, first = server.new_job("process")
+        first.update(backend="cloud", nolock=True, names=["c0"], scope=["title-a"])
+        server.run_job(first, hold)
+        t0 = time.time()
+        while first.get("stage") == "queued" and time.time() - t0 < 2:
+            time.sleep(0.02)
+        _jid, second = server.new_job("process")
+        second.update(backend="cloud", nolock=True, names=["c1"], scope=["title-a"])
+        server.run_job(second, nxt)
+        time.sleep(0.15)
+        second["cancel"] = True
+        with server.PROC_CV:
+            server.PROC_CV.notify_all()
+        assert wait_state(second), second
+        assert ran == [], ran
+        assert "очереди" in (second.get("result") or {}).get("message", "")
+        gate.set()
+        assert wait_state(first), first
+    finally:
+        server._cloud_limit = old
+
+
 def test_uncached_layout_waits_for_gpu():
     reset()
     gate = threading.Event()
@@ -243,6 +325,8 @@ def main() -> int:
         test_layout_jumps_ahead_of_same_title_wait,
         test_cancel_queued_same_title,
         test_layout_is_cpu_lane_and_starts_during_gpu,
+        test_cloud_jobs_overlap_and_keep_a_limit,
+        test_cancel_queued_cloud_job,
         test_uncached_layout_waits_for_gpu,
     ]
     failed = 0

@@ -449,6 +449,7 @@ class PipelineCache:
     """
     # не WebP по умолчанию: см. _save_gray_blob (слишком медленно на 4× A4)
     BLOB_EXT = ".png"
+    _WRITE = threading.Lock()  # одинаковый хеш из двух глав не должен делить один .part
 
     def __init__(self, root: Path, state_path: Path | None = None):
         self.root = Path(root)
@@ -515,9 +516,15 @@ class PipelineCache:
             return dest
         if im.mode != "L":
             im = to_L(im)
-        tmp = dest.with_name(dest.name + ".part")
-        _save_gray_blob(im, tmp, dest.suffix, compress=compress)
-        os.replace(tmp, dest)
+        tmp = dest.with_name(f"{dest.name}.{time.time_ns()}.{threading.get_ident()}.part")
+        try:
+            _save_gray_blob(im, tmp, dest.suffix, compress=compress)
+            with self._WRITE:
+                if dest.is_file() and not overwrite:
+                    return dest
+                os.replace(tmp, dest)
+        finally:
+            _unlink_quietly(tmp)
         return dest
 
     def page_manifest_path(self, chapter: str, page_id: str) -> Path:
@@ -546,6 +553,10 @@ class PipelineCache:
         return recs
 
     def write_index(self, key: str, records: list, **meta) -> None:
+        with self._WRITE:
+            self._write_index_locked(key, records, **meta)
+
+    def _write_index_locked(self, key: str, records: list, **meta) -> None:
         p = self.index_path(key)
         owners: set[str] = set()
         if p.is_file():
