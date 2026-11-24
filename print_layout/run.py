@@ -133,7 +133,7 @@ def run_url(url: str, rtl: bool = False, marks: str = "through", target: str = "
                                     "size": p.size, "width": p.width, "height": p.height} for p in pages[:5]])
             return
         try:
-            dl = download_chapter(adapter, meta, input_root, log=log, progress=progress)
+            dl = download_chapter(adapter, meta, input_root, log=log, progress=progress, out_root=out_root)
             ch["reading_hint"] = meta.reading  # list_pages внутри download_chapter
         except AuthRequired as e:
             ch.update(status="auth_required", error="auth_required", message=str(e), auth=e.info())

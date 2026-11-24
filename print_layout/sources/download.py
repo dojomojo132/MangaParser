@@ -210,7 +210,8 @@ def fetch_page(adapter: Adapter, meta: ChapterMeta, page: PageRef, retries: int 
     raise SourceError(f"стр. {page.index}: не скачалась после {retries} повторов ({last})")
 
 
-def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print, progress=None) -> dict:
+def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print, progress=None,
+                     out_root: Path | None = None) -> dict:
     folder = Path(root) / meta.folder
     pages = None
     try:
@@ -240,7 +241,7 @@ def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print,
     total = len(pages)
     if pace.page_slots(meta.site) > 1:
         got, skipped, missing = _download_pages_parallel(adapter, meta, pages, folder, total, log, progress)
-        return _finish_download(folder, meta, pages, total, got, skipped, missing, log, progress)
+        return _finish_download(folder, meta, pages, total, got, skipped, missing, log, progress, out_root)
     for page in pages:
         if progress:
             progress("download", page.index - 1, total)
@@ -262,7 +263,7 @@ def download_chapter(adapter: Adapter, meta: ChapterMeta, root: Path, log=print,
             meta.warnings.append(warn)
         got += 1
         log(f"  {page.index:03d}.{ext}  {len(data) // 1024} КБ  ({page.index}/{total})")
-    return _finish_download(folder, meta, pages, total, got, skipped, missing, log, progress)
+    return _finish_download(folder, meta, pages, total, got, skipped, missing, log, progress, out_root)
 
 
 def save_page_urls(folder: Path, pages) -> int:
@@ -293,7 +294,7 @@ def save_page_urls(folder: Path, pages) -> int:
     return len(out)
 
 
-def _finish_download(folder, meta, pages, total, got, skipped, missing, log, progress) -> dict:
+def _finish_download(folder, meta, pages, total, got, skipped, missing, log, progress, out_root=None) -> dict:
     if progress:
         progress("download", total, total)
     try:
@@ -305,6 +306,12 @@ def _finish_download(folder, meta, pages, total, got, skipped, missing, log, pro
         meta.warnings.append(note)
         log("  " + note)
     _write_source(folder, meta, total, missing)
+    if out_root is not None:
+        try:
+            from .. import library
+            library.register(Path(folder), Path(out_root))
+        except Exception as e:  # noqa: BLE001 — скачивание уже на диске, каталог догонит sync
+            log(f"  библиотека: версия главы не записана ({type(e).__name__}: {e})")
     return {"folder": str(folder), "pages": total, "downloaded": got, "skipped": skipped,
             "missing": list(missing), "incomplete": bool(missing), "incomplete_message": note, "offline": False}
 

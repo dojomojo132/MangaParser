@@ -4,7 +4,7 @@
 склейка собирается из них в print_out/a4/<id склейки>/ той же раскладкой, что и обычная глава.
 
 {
- "version": 1,
+ "version": 2,
  "projects": {"<pid>": {"id", "title", "title_auto": bool, "keys": ["vetrolom"], "site", "created_at",
                         "volumes": [{"id": "v17", "title": "Том 17", "number": "17"}]}},
  "chapters": {"<папка>": {"project": pid, "volume": vid|null, "title": "Глава 142", "title_auto": bool,
@@ -14,8 +14,10 @@
  "bundles": {"<sb-…>": {"id", "project", "title", "chapters": ["папка", …], "created_at", "updated_at"}}
 }
 Автопривязка: по названию тайтла (slug) и тому из адаптера (.source.json: series/volume/chapter/kind), для старых
-папок — из cover_meta.json и имени папки. Ваншоты/додзинси — в проект без тома. Дубли (одинаковый source_id)
-скрываются: остаётся самая свежая папка, ничего не удаляется. Ручные перенос/переименование не перетираются.
+папок — из cover_meta.json и имени папки. Ваншоты/додзинси — в проект без тома. Одна глава — один chapter_id
+(source_id или ссылка тайтла + номер). Повторное скачивание — версия (папка). В каталоге видна текущая версия.
+Папки *.bak / *.bak-* и служебные (_…, .…) в дерево не попадают, но могут быть прошлой версией. Склейки
+по-прежнему хранят имена папок. Ничего на диске не удаляется. Ручные перенос/переименование не перетираются.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ import threading
 import time
 from pathlib import Path
 
-from .layout import list_chapters, list_pages, natural_key
+from .layout import IMAGE_EXT, is_service_folder, list_chapters, list_pages, natural_key
 from .sources.base import slugify
 
 _LOCK = threading.RLock()
@@ -58,6 +60,8 @@ def load(out_root: Path) -> dict:
         return _empty()
     for k, v in _empty().items():
         data.setdefault(k, v)
+    data.setdefault("chapter_entities", {})
+    data.setdefault("folder_index", {})
     _ensure_bundle_nums(data)
     return data
 
@@ -344,6 +348,124 @@ def _project_for(lib, f: dict) -> str:
 ONESHOT_KINDS = ("oneshot", "doujinshi", "gallery", "manga", "artistcg", "gamecg", "imageset", "anthology")
 
 
+def chapter_id_of(facts: dict, folder: str = "") -> str:
+    """Стабильный id главы. source_id важнее ссылки. Имя папки — только запасной ключ без источника.
+
+    Сайт входит в ключ: одинаковый source_id с другого сайта не склеивается.
+    """
+    site = str((facts or {}).get("site") or "").strip().lower() or "src"
+    sid = str((facts or {}).get("source_id") or "").strip()
+    if sid:
+        return f"{site}:{sid}"
+    url = str((facts or {}).get("url") or "")
+    tu = title_url_from(url, (facts or {}).get("kind") or "") if url else ""
+    uk = url_key(tu or url)
+    num = (facts or {}).get("number")
+    if uk and num not in (None, ""):
+        return f"{site}:{uk}#{num}"
+    if uk:
+        return f"{site}:{uk}"
+    return f"folder:{folder or 'unknown'}"
+
+
+def versions_of(lib: dict, chapter_id: str) -> dict:
+    ent = (lib.get("chapter_entities") or {}).get(chapter_id) or {}
+    return dict(ent.get("versions") or {})
+
+
+def current_folder(lib: dict, chapter_id: str) -> str | None:
+    ent = (lib.get("chapter_entities") or {}).get(chapter_id) or {}
+    vid = ent.get("current")
+    ver = (ent.get("versions") or {}).get(vid) or {}
+    folder = ver.get("folder") or vid
+    return str(folder) if folder else None
+
+
+def resolve_folder(lib: dict, name: str) -> tuple:
+    """Имя папки -> (chapter_id, version_id, folder этой версии). Нет в индексе — (None, None, name)."""
+    idx = (lib.get("folder_index") or {}).get(name)
+    if not idx:
+        return (None, None, name)
+    cid = idx.get("chapter_id")
+    vid = idx.get("version_id")
+    ent = (lib.get("chapter_entities") or {}).get(cid) or {}
+    ver = (ent.get("versions") or {}).get(vid) or {}
+    return (cid, vid, ver.get("folder") or name)
+
+
+def bundle_chapter_dir(lib: dict, input_root: Path, name: str) -> Path:
+    """Папка главы склейки: как записана, если лежит на диске. Иначе текущая версия того же id.
+
+    Список bundles[].chapters не переписывается.
+    """
+    root = Path(input_root)
+    direct = root / name
+    if name and direct.is_dir():
+        return direct
+    cid, _vid, folder = resolve_folder(lib or {}, name)
+    if folder and (root / folder).is_dir():
+        return root / folder
+    cur = current_folder(lib or {}, cid) if cid else None
+    if cur and (root / cur).is_dir():
+        return root / cur
+    return direct
+
+
+def visible_names(lib: dict) -> set[str]:
+    """Папки, которые каталог показывает: одна текущая версия на главу, без служебных."""
+    ents = lib.get("chapter_entities") or {}
+    if not ents:
+        return {n for n, c in (lib.get("chapters") or {}).items()
+                if not c.get("missing") and not is_service_folder(n)}
+    out = set()
+    for ent in ents.values():
+        folder = current_folder(lib, ent.get("id") or "")
+        if not folder or is_service_folder(folder):
+            folder = _catalog_folder(ent)
+        if not folder or is_service_folder(folder):
+            continue
+        c = (lib.get("chapters") or {}).get(folder) or {}
+        if not c.get("missing"):
+            out.add(folder)
+    indexed = set(lib.get("folder_index") or {})
+    for n, c in (lib.get("chapters") or {}).items():
+        if n in indexed or n in out or c.get("missing") or is_service_folder(n):
+            continue
+        out.add(n)
+    return out
+
+
+def _catalog_folder(ent: dict) -> str | None:
+    """Если текущая версия служебная — ближайшая обычная папка той же главы."""
+    versions = ent.get("versions") or {}
+    plain = [v for v in versions.values() if v.get("folder") and not is_service_folder(v["folder"])]
+    if not plain:
+        return None
+    best = max(plain, key=lambda v: (v.get("downloaded_at") or "", v.get("folder") or ""))
+    return best.get("folder")
+
+
+def _pick_version(versions: dict) -> str:
+    """Текущая версия: самый новый downloaded_at из .source.json.
+
+    При равном времени побеждает не-.bak. Если и это одинаково — папка со страницами,
+    а не пустая (копия .source.json без картинок не забирает место в каталоге).
+    Последний шаг — меньшее имя папки: более длинное не прячет главу, как раньше прятал .bak.
+    """
+    def rank(vid: str):
+        v = versions[vid]
+        folder = str(v.get("folder") or vid)
+        try:
+            pages = int(v.get("pages") or 0)
+        except (TypeError, ValueError):
+            pages = 0
+        return (v.get("downloaded_at") or "", 0 if is_service_folder(folder) else 1, 1 if pages > 0 else 0)
+
+    best = max(rank(vid) for vid in versions)
+    tied = [vid for vid in versions if rank(vid) == best]
+    return min(tied, key=lambda vid: str(versions[vid].get("folder") or vid))
+
+
 def url_key(url: str) -> str:
     """Канонический ключ ссылки на тайтл для сравнения (схема/www/слеш/регистр не важны; галереи — по id)."""
     if not url:
@@ -593,28 +715,183 @@ def _assign(lib, name: str, f: dict) -> dict:
     return rec
 
 
-def _dedupe(lib) -> None:
-    groups: dict = {}
-    for name, c in lib["chapters"].items():
-        if c.get("source_id") and not c.get("missing"):
-            groups.setdefault(c["source_id"], []).append(name)
-    for sid, names in groups.items():
-        if len(names) < 2:
-            for n in names:
-                c = lib["chapters"][n]
-                if c.get("duplicate_of") and not c.get("manual_dup"):
-                    c["duplicate_of"], c["hidden"] = None, False
+def _has_page_file(path: Path) -> bool:
+    try:
+        with os.scandir(path) as it:
+            for entry in it:
+                try:
+                    if entry.is_file() and os.path.splitext(entry.name)[1].lower() in IMAGE_EXT:
+                        return True
+                except OSError:
+                    continue
+    except OSError:
+        return False
+    return False
+
+
+def collect_download_dirs(input_root: Path) -> dict[str, Path]:
+    """Папки скачивания для версий, включая *.bak-* и папку с .source.json без картинок.
+
+    Каталог (list_chapters) такие пустые и служебные не показывает. В индексе они есть,
+    пока папка лежит на диске: иначе склейка считает главу пропавшей.
+    Служебные без страниц и без .source.json пропускаются.
+    """
+    root = Path(input_root)
+    out: dict[str, Path] = {}
+    if not root.is_dir():
+        return out
+    try:
+        with os.scandir(root) as it:
+            for entry in it:
+                try:
+                    if not entry.is_dir():
+                        continue
+                except OSError:
+                    continue
+                p = root / entry.name
+                if (p / ".source.json").is_file() or _has_page_file(p):
+                    out[entry.name] = p
+    except OSError:
+        return out
+    return out
+
+
+def _backup_pre_chapter_ids(out_root: Path) -> None:
+    """Один раз перед первой миграцией. Уже лежащий bak не перезаписывается и не удаляется."""
+    p = lib_path(out_root)
+    if not p.is_file():
+        return
+    dest = p.with_name(p.name + f".bak-{time.strftime('%Y%m%d-%H%M')}-pre-chapter-ids")
+    if dest.exists():
+        return
+    import shutil
+    shutil.copy2(p, dest)
+
+
+def _version_facts(path: Path, out_root: Path, row: dict | None) -> tuple[dict, str, int]:
+    row = row or {}
+    if path.is_dir():
+        f = facts(path, out_root)
+        at = f.get("downloaded_at") or row.get("downloaded_at") or ""
+        pages = int(f.get("pages") or 0)
+        return f, at, pages
+    f = {"series": "", "volume": None, "number": row.get("number"), "kind": row.get("kind") or "chapter",
+         "site": row.get("site") or "", "source_id": row.get("source_id") or "", "url": row.get("url") or "",
+         "downloaded_at": row.get("downloaded_at") or "", "pages": 0, "has_source": False}
+    return f, f["downloaded_at"], 0
+
+
+def _apply_current_flags(lib: dict, ent: dict, best: str) -> None:
+    for vid, ver in (ent.get("versions") or {}).items():
+        name = ver.get("folder") or vid
+        ver["status"] = "current" if vid == best else "superseded"
+        row = lib["chapters"].get(name)
+        if not row:
             continue
-        keep = next((n for n in names if lib["chapters"][n].get("keep")), None) or \
-            max(names, key=lambda n: (lib["chapters"][n].get("downloaded_at") or "", n))
-        for n in names:
-            c = lib["chapters"][n]
-            if n == keep:
-                c["duplicate_of"] = None
-                if not c.get("user_hidden"):
-                    c["hidden"] = False
-            elif not c.get("user_unhidden"):
-                c["duplicate_of"], c["hidden"] = keep, True
+        if name == best:
+            row["duplicate_of"] = None
+            if not row.get("user_hidden"):
+                row["hidden"] = False
+        elif not row.get("user_unhidden"):
+            row["duplicate_of"] = best
+            row["hidden"] = True
+
+
+def rebuild_chapter_entities(lib: dict, dirs: dict[str, Path], out_root: Path) -> dict:
+    """Собрать chapter_entities и folder_index. Строки chapters не удаляются. version становится 2."""
+    groups: dict[str, list] = {}
+    seen = set(dirs)
+    for name, path in dirs.items():
+        row = (lib.get("chapters") or {}).get(name)
+        f, at, pages = _version_facts(path, out_root, row)
+        cid = chapter_id_of(f, name)
+        groups.setdefault(cid, []).append((name, f, at, pages))
+    for name, row in list((lib.get("chapters") or {}).items()):
+        if name in seen:
+            continue
+        f, at, pages = _version_facts(Path(dirs.get(name, Path("__missing__"))), out_root, row)
+        if name not in dirs:
+            f = {"series": "", "volume": None, "number": row.get("number"), "kind": row.get("kind") or "chapter",
+                 "site": row.get("site") or "", "source_id": row.get("source_id") or "", "url": row.get("url") or "",
+                 "downloaded_at": row.get("downloaded_at") or "", "pages": 0, "has_source": False}
+            at, pages = f["downloaded_at"], 0
+        cid = chapter_id_of(f, name)
+        groups.setdefault(cid, []).append((name, f, at, pages))
+
+    entities: dict = {}
+    index: dict = {}
+    for cid, items in groups.items():
+        versions = {}
+        for name, f, at, pages in items:
+            versions[name] = {"id": name, "folder": name, "downloaded_at": at, "pages": pages,
+                              "added_at": ((lib.get("chapters") or {}).get(name) or {}).get("added_at") or "",
+                              "status": "superseded"}
+        best = _pick_version(versions)
+        best_f = next(f for name, f, _at, _pages in items if name == best)
+        best_row = (lib.get("chapters") or {}).get(best)
+        if best_row is None and best in dirs:
+            best_row = _assign(lib, best, best_f)
+        if best_row is None:
+            continue
+        if best_f.get("downloaded_at"):
+            best_row["downloaded_at"] = best_f["downloaded_at"]
+        if best_f.get("source_id") and not best_row.get("source_id"):
+            best_row["source_id"] = best_f["source_id"]
+        if best_f.get("site") and not best_row.get("site"):
+            best_row["site"] = best_f["site"]
+        if best in dirs:
+            best_row["missing"] = False
+        ent = {"id": cid, "project": best_row.get("project"), "volume": best_row.get("volume"),
+               "title": best_row.get("title") or _chapter_title(best_f), "number": best_row.get("number"),
+               "kind": best_row.get("kind") or best_f.get("kind") or "chapter",
+               "site": best_row.get("site") or best_f.get("site") or "",
+               "source_id": best_row.get("source_id") or best_f.get("source_id") or "",
+               "current": best, "versions": versions}
+        for name, f, at, pages in items:
+            if name == best:
+                versions[name]["added_at"] = best_row.get("added_at") or versions[name]["added_at"]
+                continue
+            row = lib["chapters"].get(name)
+            if row is None:
+                lib["chapters"][name] = {
+                    "project": best_row.get("project"), "volume": best_row.get("volume"),
+                    "title": best_row.get("title"), "title_auto": True, "number": best_row.get("number"),
+                    "kind": best_row.get("kind"), "source_id": f.get("source_id") or best_row.get("source_id") or "",
+                    "site": f.get("site") or best_row.get("site") or "", "manual": False, "hidden": True,
+                    "series_key": best_row.get("series_key"), "url": f.get("url") or "",
+                    "duplicate_of": best, "missing": name not in dirs,
+                    "downloaded_at": at, "added_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            else:
+                if at:
+                    row["downloaded_at"] = at
+                row["missing"] = name not in dirs
+            versions[name]["added_at"] = lib["chapters"][name].get("added_at") or ""
+            index[name] = {"chapter_id": cid, "version_id": name}
+        versions[best]["added_at"] = lib["chapters"][best].get("added_at") or versions[best]["added_at"]
+        index[best] = {"chapter_id": cid, "version_id": best}
+        _apply_current_flags(lib, ent, best)
+        entities[cid] = ent
+    lib["chapter_entities"] = entities
+    lib["folder_index"] = index
+    lib["version"] = 2
+    return lib
+
+
+def migrate_chapter_entities(lib: dict, input_root: Path, out_root: Path, *, backup: bool = False) -> dict:
+    """Привести библиотеку к version 2. Повторный вызов только обновляет версии, проекты и склейки не трогает."""
+    if backup and int(lib.get("version") or 1) < 2:
+        _backup_pre_chapter_ids(out_root)
+    dirs = collect_download_dirs(input_root)
+    return rebuild_chapter_entities(lib, dirs, out_root)
+
+
+def _dedupe(lib) -> None:
+    """Совместимость: версии одной главы, а не две строки каталога. Текущая — по downloaded_at из источника."""
+    dirs = {}
+    for name in list(lib.get("chapters") or {}):
+        dirs[name] = Path("__missing__") / name
+    rebuild_chapter_entities(lib, dirs, Path("."))
 
 
 def _needs_rebind(c: dict, d: Path) -> bool:
@@ -704,6 +981,7 @@ def sync(input_root: Path, out_root: Path, save_file: bool = True, present: dict
     """
     with _LOCK:
         lib = load(out_root)
+        upgrading = int(lib.get("version") or 1) < 2
         if present is None:
             present = {d.name: d for d in list_chapters(input_root)}
         before = json.dumps(lib, sort_keys=True, ensure_ascii=False)
@@ -717,6 +995,11 @@ def sync(input_root: Path, out_root: Path, save_file: bool = True, present: dict
                 _rebind(lib, name, d, out_root)
             else:
                 c["missing"] = False
+                src = _json(Path(d) / ".source.json")
+                if src.get("downloaded_at"):
+                    c["downloaded_at"] = src["downloaded_at"]
+                if src.get("source_id") and not c.get("source_id"):
+                    c["source_id"] = src["source_id"]
                 if c.get("title_auto") or not c.get("manual"):
                     p = lib["projects"].get(c["project"])
                     if p and p.get("title_auto") and not p.get("title_from_site"):
@@ -735,7 +1018,7 @@ def sync(input_root: Path, out_root: Path, save_file: bool = True, present: dict
                 lib["projects"][c["project"]] = {"id": c["project"], "title": c["project"], "title_auto": True,
                                                  "keys": [], "site": c.get("site", ""), "volumes": [],
                                                  "created_at": time.strftime("%Y-%m-%d %H:%M:%S")}
-        _dedupe(lib)
+        migrate_chapter_entities(lib, input_root, out_root, backup=upgrading)
         _fill_project_urls(lib, input_root)
         if save_file and json.dumps(lib, sort_keys=True, ensure_ascii=False) != before:
             save(out_root, lib)
@@ -747,6 +1030,7 @@ def register(chapter_dir: Path, out_root: Path) -> dict:
     with _LOCK:
         d = Path(chapter_dir)
         lib = load(out_root)
+        upgrading = int(lib.get("version") or 1) < 2
         c = lib["chapters"].get(d.name)
         if c is None:
             c = _assign(lib, d.name, facts(d, out_root))
@@ -759,7 +1043,13 @@ def register(chapter_dir: Path, out_root: Path) -> dict:
             tu = title_url_from(c["url"], c.get("kind") or "")
             if tu:
                 lib["projects"][c["project"]].update(url=tu, url_auto=True)
-        _dedupe(lib)
+        src = _json(d / ".source.json")
+        if src.get("downloaded_at"):
+            c["downloaded_at"] = src["downloaded_at"]
+        if src.get("source_id"):
+            c["source_id"] = src["source_id"]
+        migrate_chapter_entities(lib, d.parent, out_root, backup=upgrading)
+        c = lib["chapters"].get(d.name, c)
         save(out_root, lib)
         p = lib["projects"][c["project"]]
         vol = next((v for v in p["volumes"] if v["id"] == c["volume"]), None)
@@ -1057,7 +1347,8 @@ def tree(lib: dict, info_fn=None, show_hidden: bool = False) -> list[dict]:
     """Дерево для UI: проекты → тома (+ «без тома») → главы; склейки проекта отдельно."""
     out = []
     for pid, p in lib["projects"].items():
-        chs = [n for n, c in lib["chapters"].items() if c["project"] == pid and not c.get("missing")
+        shown = visible_names(lib)
+        chs = [n for n, c in lib["chapters"].items() if c["project"] == pid and n in shown
                and (show_hidden or not c.get("hidden"))]
         hidden = [n for n, c in lib["chapters"].items() if c["project"] == pid and c.get("hidden")
                   and not c.get("missing")]
@@ -1172,7 +1463,8 @@ def merge_plan(lib: dict, pids: list[str], target: str) -> dict:
     vols = []
     for pid in pids:
         p = lib["projects"][pid]
-        chs = sorted([n for n, c in lib["chapters"].items() if c["project"] == pid and not c.get("missing")],
+        shown = visible_names(lib)
+        chs = sorted([n for n, c in lib["chapters"].items() if c["project"] == pid and n in shown],
                      key=lambda n: chapter_sort_key(lib, n))
         vols.append({"id": "m-" + pid, "project": pid, "title": p["title"], "url": p.get("url") or "",
                      "chapters": [{"name": n, "title": lib["chapters"][n]["title"]} for n in chs],

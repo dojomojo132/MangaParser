@@ -21,6 +21,18 @@ from . import normalize, upscale
 from .pdf import write_pdf
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".avif"}
+
+
+def is_service_folder(name: str) -> bool:
+    """Служебная папка верхнего уровня: не глава каталога.
+
+    *.bak и *.bak-* — прежние скачивания. Имена с «_» или «.» — служебные (_deleted на верхнем
+    уровне, .cache). Внутри главы _deleted/ сюда не попадает: list_chapters смотрит только корень.
+    """
+    n = str(name or "")
+    if not n or n[0] in ("_", "."):
+        return True
+    return n.endswith(".bak") or ".bak-" in n
 Image.MAX_IMAGE_PIXELS = 400_000_000  # огромные кадры (honey-manga до 3541×5015 и вебтуны 760×26 400)
 WEBTOON_RATIO = 3.0  # высота > 3× ширины — вебтун
 DPI = 300
@@ -246,7 +258,7 @@ def list_chapters(root: Path) -> list[Path]:
         with os.scandir(root) as it:
             for entry in it:
                 try:
-                    if entry.is_dir() and _scan_pages(root / entry.name):
+                    if entry.is_dir() and not is_service_folder(entry.name) and _scan_pages(root / entry.name):
                         dirs.append(root / entry.name)
                 except OSError:
                     continue
