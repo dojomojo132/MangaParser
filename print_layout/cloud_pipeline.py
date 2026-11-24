@@ -1,9 +1,9 @@
 """Клиент облачного конвейера manga-pipeline-api (HTTP, без Modal SDK).
 
-GPU сервиса делает descreen → 4× → кривую. Панель забирает итоги (PNG после кривой)
-в тот же кеш, что и локальный process_source, чтобы раскладка, дизер и печать
-шли прежним путём. PDF главы, если облако его собрало, кладётся рядом в кеш
-и для печати панели не подменяет локальную раскладку.
+GPU сервиса делает descreen → 4× → кривую. Панель забирает итоги (PNG L)
+в тот же кеш, что и локальный process_source, пока остальные страницы ещё
+считаются. PDF облака панель не качает и просит сервис его не собирать
+(skip_assemble): печатный PDF по-прежнему делает локальная раскладка.
 
 Токен читается из MANGA_PIPELINE_TOKEN или из файла в профиле пользователя
 (%USERPROFILE%\\.manga_pipeline_token). В логи и исключения не попадает.
@@ -18,6 +18,7 @@ import time
 import uuid
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -332,7 +333,7 @@ class CloudClient:
         payload_size = sum(len(b) for _n, b in files)
         timeout = min(1800, max(120, 60 + payload_size // (256 * 1024)))
         if files:
-            fields = {"preset": preset, "title": title}
+            fields = {"preset": preset, "title": title, "skip_assemble": "true"}
             if overrides:
                 fields["overrides"] = json.dumps(overrides, ensure_ascii=False)
             if urls:
@@ -344,7 +345,7 @@ class CloudClient:
                 timeout=timeout,
             )
         else:
-            obj = {"preset": preset, "title": title, "urls": urls}
+            obj = {"preset": preset, "title": title, "urls": urls, "skip_assemble": True}
             if overrides:
                 obj["overrides"] = overrides
             data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -406,6 +407,69 @@ class CloudClient:
             self.sleep(delay)
             delay = min(8.0, delay + 1.0)
 
+    def _fetch_verified(self, job_id: str, stem: str) -> list[tuple[str, bytes]]:
+        last = "нет ответа"
+        for attempt in range(1, 4):
+            try:
+                halves = _download_halves(self, job_id, stem)
+            except CloudPipelineError as exc:
+                last = str(exc)
+                halves = []
+            if halves and all(png_intact(blob) for _side, blob in halves):
+                return halves
+            last = last or "файл битый или не PNG L"
+            self.say(f"  {stem}: итог не целый ({last}), повтор {attempt}/3")
+            self.sleep(min(4.0, attempt))
+        raise cloud_fail(f"Облако не отдало целый PNG L для {stem} ({last}).")
+
+    def collect_finals(self, job_id: str, stems: list[str], *, progress=None, cancelled=None) -> dict[str, list]:
+        """Качает готовые finals пулом, не дожидаясь PDF. Повтор — только битый файл."""
+        stems = list(dict.fromkeys(stems))
+        got: dict[str, list] = {}
+        inflight: dict[str, object] = {}
+        started = time.time()
+        pool = ThreadPoolExecutor(max_workers=8)
+        try:
+            while len(got) < len(stems):
+                if cancelled and cancelled():
+                    raise RuntimeError("отменено")
+                if time.time() - started > self.timeout:
+                    mins = max(1, int(self.timeout // 60))
+                    raise cloud_fail(f"Облако не успело отдать итоги за {mins} мин.")
+                snap = self.job(job_id)
+                status = str(snap.get("status") or "")
+                ready = _ready_stems(snap, stems)
+                finals = int(snap.get("finals_ready") or 0)
+                if status == "failed" and finals <= 0 and not inflight and not got:
+                    err = snap.get("assemble_error") or ""
+                    errors = snap.get("errors") or []
+                    if errors and isinstance(errors, list):
+                        err = err or str((errors[0] or {}).get("error") or "")
+                    raise cloud_fail("Облачная обработка не удалась" + (f" ({redact(str(err), self.token)[:240]})" if err else "."))
+                for stem in stems:
+                    if stem in got or stem in inflight or stem not in ready:
+                        continue
+                    if len(inflight) >= 8:
+                        break
+                    inflight[stem] = pool.submit(self._fetch_verified, job_id, stem)
+                finished = [stem for stem, fut in inflight.items() if fut.done()]
+                for stem in finished:
+                    got[stem] = inflight.pop(stem).result()
+                    if progress:
+                        try:
+                            progress(len(got), len(stems))
+                        except Exception:
+                            pass
+                if len(got) >= len(stems):
+                    break
+                if status == "failed" and not inflight and len(got) < len(stems):
+                    missing = [s for s in stems if s not in got]
+                    raise cloud_fail("Облако не собрало все итоги: " + ", ".join(missing[:6]) + ".")
+                self.sleep(0.2 if inflight else 1.0)
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+        return got
+
 
 def _index_hit(cache, src: Path, preset_name: str, cfg: dict, chapter: str, page_key: str):
     preset = pipeline.get_preset(cfg, preset_name)
@@ -438,8 +502,8 @@ def _finish_records(cache, src: Path, *, preset_name: str, cfg: dict, chapter: s
         src_size = None
     records = []
     for side, payload in halves:
-        if not payload or not payload.startswith(b"\x89PNG"):
-            raise cloud_fail(f"Облако отдало не PNG для {src.name}.")
+        if not png_intact(payload):
+            raise cloud_fail(f"Облако отдало не целый PNG L для {src.name}.")
         with Image.open(io.BytesIO(payload)) as im:
             im.load()
             final_size = [int(im.size[0]), int(im.size[1])]
@@ -473,6 +537,43 @@ def _finish_records(cache, src: Path, *, preset_name: str, cfg: dict, chapter: s
     return records
 
 
+def png_intact(data: bytes) -> bool:
+    """Целый PNG L: сигнатура, Image.verify и ненулевой размер. Битый ответ качается снова."""
+    if not data or len(data) < 32 or not data.startswith(b"\x89PNG"):
+        return False
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im.verify()
+        with Image.open(io.BytesIO(data)) as im:
+            im.load()
+            if im.mode != "L" or im.size[0] < 1 or im.size[1] < 1:
+                return False
+    except Exception:
+        return False
+    return True
+
+
+def _ready_stems(snap: dict, known: list[str]) -> set[str]:
+    """Имена страниц, которые сервис уже положил в finals. Без списка — все, если счётчик полный."""
+    raw = snap.get("final_pages")
+    found: set[str] = set()
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                item = item.get("stem") or item.get("name") or ""
+            name = Path(str(item)).name
+            stem = Path(name).stem
+            if stem.endswith("_L") or stem.endswith("_R"):
+                stem = stem[:-2]
+            if stem:
+                found.add(stem)
+    status = str(snap.get("status") or "")
+    ready_n = int(snap.get("finals_ready") or 0)
+    if status in ("done", "failed") or (known and ready_n >= len(known)):
+        found.update(known)
+    return found
+
+
 def _download_halves(client: CloudClient, job_id: str, stem: str) -> list[tuple[str, bytes]]:
     single = client.get_bytes(f"/v1/jobs/{job_id}/finals/{stem}.png")
     if single and single.startswith(b"\x89PNG"):
@@ -487,19 +588,6 @@ def _download_halves(client: CloudClient, job_id: str, stem: str) -> list[tuple[
     if not halves:
         raise cloud_fail(f"Облако не отдало итог страницы {stem}.")
     return halves
-
-
-def _save_chapter_pdf(cache, chapter: str, job_id: str, payload: bytes) -> str | None:
-    if not payload or not payload.startswith(b"%PDF"):
-        return None
-    dest_dir = cache.root / "cloud" / job_id
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / "chapter.pdf"
-    dest.write_bytes(payload)
-    note = dest_dir / "job.json"
-    note.write_text(json.dumps({"job_id": job_id, "chapter": chapter, "pdf": "chapter.pdf"}, ensure_ascii=False) + "\n",
-                    encoding="utf-8")
-    return str(dest)
 
 
 def _unique_name(name: str, used: set[str]) -> str:
@@ -567,34 +655,20 @@ def _submit_and_store(client: CloudClient, cache, plans: list[dict], *, cfg: dic
             progress("cloud", min(total, done_base + int(done)), total)
 
     send_plans = file_plans + url_plans
-    snap = client.wait(job_id, progress=on_page, cancelled=cancelled, total=len(send_plans))
-    status = str(snap.get("status") or "")
-    finals = int(snap.get("finals_ready") or 0)
-    if status == "failed" and finals <= 0:
-        err = snap.get("assemble_error") or ""
-        errors = snap.get("errors") or []
-        if errors and isinstance(errors, list):
-            err = err or str((errors[0] or {}).get("error") or "")
-        raise cloud_fail("Облачная обработка не удалась" + (f" ({redact(str(err), client.token)[:240]})" if err else "."))
-    if status not in ("done", "failed"):
-        raise cloud_fail(f"Облако остановилось в состоянии «{status or 'неизвестно'}».")
+    stems = [Path(plan["upload_name"]).stem for plan in send_plans]
+    by_stem = client.collect_finals(job_id, stems, progress=on_page, cancelled=cancelled)
     stored: dict[int, list] = {}
     for plan in send_plans:
         if cancelled and cancelled():
             raise RuntimeError("отменено")
         stem = Path(plan["upload_name"]).stem
-        halves = _download_halves(client, job_id, stem)
+        halves = by_stem[stem]
         recs = _finish_records(
             cache, Path(plan["src"]), preset_name=plan["preset_name"], cfg=cfg, chapter=chapter,
             page_key=plan["page_key"], halves=halves, from_scratch=from_scratch, remote_stem=stem, job_id=job_id,
         )
         stored[plan["index"]] = recs
         client.say(f"  {Path(plan['src']).name}: из облака ({len(recs)} стр.)")
-    pdf = client.get_bytes(f"/v1/jobs/{job_id}/pdf", timeout=300)
-    if pdf:
-        saved = _save_chapter_pdf(cache, chapter, job_id, pdf)
-        if saved:
-            client.say(f"  PDF облака: {saved}")
     return stored, len(send_plans)
 
 

@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.parse
@@ -24,9 +25,11 @@ from print_layout.sources.base import PageRef
 TOKEN = "unit-test-token-value"
 
 
-def _png(color=(30, 30, 30), size=(8, 12)) -> bytes:
+def _png(color=30, size=(8, 12)) -> bytes:
+    if isinstance(color, tuple):
+        color = color[0]
     bio = io.BytesIO()
-    Image.new("RGB", size, color).save(bio, format="PNG")
+    Image.new("L", size, int(color)).save(bio, format="PNG")
     return bio.getvalue()
 
 
@@ -37,8 +40,15 @@ class FakeHttp:
         self.spread = spread
         self.calls = []
         self.jobs = {}
+        self.bad_left: set[str] = set()
+        self.statuses: list[str] = []
+        self._lock = threading.Lock()
 
     def __call__(self, method, url, headers, data, timeout):
+        with self._lock:
+            return self._handle(method, url, headers, data, timeout)
+
+    def _handle(self, method, url, headers, data, timeout):
         self.calls.append({"method": method, "url": url, "headers": dict(headers or {}), "data": data})
         path = urllib.parse.urlparse(url).path
         if self.mode == "down":
@@ -65,18 +75,31 @@ class FakeHttp:
                     "status": "failed", "finals_ready": 0, "sources_done": 0, "total": total,
                     "errors": [{"error": "fetch failed"}],
                 }).encode()
+            if self.mode == "trickle" and job["polls"] <= total:
+                ready = job["stems"][:job["polls"]]
+                status = "done" if len(ready) >= total else "running"
+                self.statuses.append(status)
+                return 200, json.dumps({
+                    "status": status, "sources_done": len(ready), "total": total,
+                    "finals_ready": len(ready), "final_pages": ready,
+                }).encode()
             if job["polls"] < 2:
                 return 200, json.dumps({
                     "status": "running", "sources_done": min(1, total), "total": total, "finals_ready": 0,
+                    "final_pages": [],
                 }).encode()
             return 200, json.dumps({
                 "status": "done", "sources_done": total, "total": total, "finals_ready": total,
+                "final_pages": job["stems"],
             }).encode()
         m = re.fullmatch(r"/v1/jobs/(\w+)/finals/(.+)", path)
         if m:
             name = m.group(2)
             if self.spread and not (name.endswith("_L.png") or name.endswith("_R.png")):
                 return 404, b'{"detail":"file not ready"}'
+            if self.mode == "flake" and name not in self.bad_left:
+                self.bad_left.add(name)
+                return 200, b"\x89PNG\r\n\x1a\n" + b"not-a-png"
             if name.endswith(".png"):
                 return 200, self.png
             return 404, b"{}"
@@ -207,8 +230,11 @@ class CloudPipelineTests(unittest.TestCase):
         self.assertEqual(again[0]["cache"]["index"], "hit")
         self._run([folder / "001.png"], http=http, from_scratch=True)
         self.assertEqual(len(http.posts()), posts + 1)
+        body = http.posts()[0]["data"]
+        self.assertIn(b"skip_assemble", body)
+        self.assertFalse(any(c["url"].rstrip("/").endswith("/pdf") for c in http.calls))
         pdfs = list((Path(os.environ["MANGAPARSER_PIPELINE_CACHE"]) / "cloud").glob("*/chapter.pdf"))
-        self.assertTrue(pdfs and pdfs[0].read_bytes().startswith(b"%PDF"))
+        self.assertFalse(pdfs)
 
     def test_prefers_page_urls(self):
         folder = self._chapter()
@@ -346,6 +372,56 @@ class CloudPipelineTests(unittest.TestCase):
         self.assertEqual(saved["001.jpg"]["url"], "https://cdn.example/a.jpg")
         self.assertNotIn("002.jpg", saved)
         self.assertEqual(cloud_pipeline.urls_for_page(folder / "001.jpg"), ["https://cdn.example/a.jpg", "https://cdn.example/b.jpg"])
+
+    def test_downloads_finals_while_gpu_runs_and_retries_a_torn_png(self):
+        folder = self._chapter()
+        (folder / "002.png").write_bytes(_png(40, (9, 14)))
+        http = FakeHttp(self.png, mode="trickle")
+        recs = self._run([folder / "001.png", folder / "002.png"], http=http)
+        self.assertEqual(len(recs), 2)
+        self.assertIn("running", http.statuses)
+        self.assertTrue(all(r["final_mode"] == "L" for r in recs))
+        gets = [c["url"] for c in http.calls if c["method"] == "GET" and "/finals/" in c["url"]]
+        self.assertTrue(gets)
+        self.assertFalse(any(u.rstrip("/").endswith("/pdf") for u in (c["url"] for c in http.calls)))
+        text = http.posts()[0]["data"].decode("utf-8", errors="replace")
+        self.assertIn("skip_assemble", text)
+        flake = FakeHttp(_png(90), mode="flake")
+        folder2 = self.root / "ch2"
+        folder2.mkdir()
+        (folder2 / "001.png").write_bytes(_png(90, (10, 16)))
+        recs = self._run([folder2 / "001.png"], http=flake, chapter="ch2")
+        self.assertEqual(len(recs), 1)
+        final_gets = [c for c in flake.calls if "/finals/" in c["url"]]
+        self.assertGreaterEqual(len(final_gets), 2)
+
+
+class ServicePolicyTests(unittest.TestCase):
+    def test_old_client_still_assembles(self):
+        from print_layout.cloud_service import JobState, assemble_wanted, gpu_function_options, max_containers
+        self.assertTrue(assemble_wanted({"preset": "samsung-laser"}))
+        self.assertTrue(assemble_wanted({"overrides": {"pdf": {"on": False}}}))
+        self.assertFalse(assemble_wanted({"skip_assemble": True}))
+        self.assertFalse(assemble_wanted({"skip_assemble": "true"}))
+        self.assertFalse(assemble_wanted({"overrides": {"pdf": {"on": False}, "layout": {"on": False}}}))
+        job = JobState(2, assemble_wanted({"skip_assemble": True}))
+        self.assertEqual(job.on_gpu_page_done("001")["release_gpu"], True)
+        self.assertEqual(job.status, "running")
+        self.assertEqual(job.pdf_paths, [])
+        job.on_gpu_page_done("002")
+        self.assertEqual(job.status, "done")
+        self.assertEqual(job.snapshot()["finals_ready"], 2)
+        self.assertEqual(job.on_assemble_finished(["chapter.pdf"])["status"], "done")
+        self.assertEqual(job.pdf_paths, [])
+        classic = JobState(1, True)
+        classic.on_gpu_page_done("001")
+        self.assertEqual(classic.status, "assembling")
+        classic.on_assemble_finished(["page_pdfs/001.pdf", "chapter.pdf"])
+        self.assertEqual(classic.status, "done")
+        self.assertEqual(max_containers(), 8)
+        self.assertEqual(max_containers(99), 10)
+        self.assertEqual(gpu_function_options(4)["scaledown_window"], 2)
+        self.assertEqual(gpu_function_options(4)["max_containers"], 4)
 
 
 if __name__ == "__main__":
