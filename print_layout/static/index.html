@@ -160,6 +160,18 @@ button,input,select{font:inherit;color:inherit}
 .rpbar{display:none;position:sticky;top:0;z-index:5;margin:0 0 10px;padding:10px 12px;border:1px solid var(--accent);border-radius:10px;background:rgba(30,26,14,.96);font-size:13px}
 .rpbar.on{display:block}.rpbar .rpl{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.rpbar .rpq{margin-top:6px;color:var(--muted);font-size:12px;word-break:break-word}
 .rpbar .seg2 button{padding:4px 10px}.rpbar .seg2 button.on{background:var(--accent);color:#1b1305}
+.rptree{max-height:50vh;overflow:auto;text-align:left;margin:8px 0;font-size:14px}
+.rptree details{margin:0 0 2px 12px}
+.rptree summary{display:flex;gap:8px;align-items:center;cursor:pointer;padding:3px 0}
+.rptree summary::-webkit-details-marker{display:none}
+.rptree summary::before{content:'▸';width:12px;opacity:.7;flex:none}
+.rptree details[open]>summary::before{content:'▾'}
+.rptree .rpside{display:flex;gap:8px;align-items:center;margin:2px 0 2px 34px;cursor:pointer}
+.rptree input,.rptool input{width:16px;height:16px;flex:none}
+.rptree .rpgo{margin-left:auto;padding:2px 8px;font-size:12px;flex:none}
+.rptool{display:flex;gap:8px;align-items:center;margin:0 0 6px}
+.rpsum{margin:10px 0;padding:8px 10px;border-radius:8px;background:rgba(240,164,58,.12);border:1px solid rgba(240,164,58,.45);text-align:left;line-height:1.45}
+.rpdry{display:flex;gap:8px;align-items:center;margin-top:8px}
 .sheet.rp-q .paper{outline:3px solid #4fc3f7!important;outline-offset:2px}.sheet.rp-pair .paper{outline:2px dashed #4fc3f7;outline-offset:2px}
 .sheet .rpn{position:absolute;top:6px;left:40px;min-width:30px;height:30px;padding:0 8px;border-radius:15px;background:#4fc3f7;color:#06202b;font-weight:800;font-size:17px;display:flex;align-items:center;justify-content:center;z-index:3;box-shadow:0 1px 4px rgba(0,0,0,.5)}
 .sheet .rph{position:absolute;bottom:34px;left:8px;font-size:11px;background:rgba(255,152,0,.95);color:#2a1700;padding:2px 7px;border-radius:10px;font-weight:600;z-index:3}
@@ -1083,7 +1095,7 @@ html.lvblur{--cblur:14px}
     <div class="printbox" id="printboxPg">
       <button class="btn primary big" id="print" disabled>Печать выбранных (0 листов)</button>
       <div class="prow"><button class="btn" id="printSched" disabled title="поставить выбранные листы в очередь печати на время — после превью и вашего подтверждения">🕑 Печать по расписанию…</button>
-        <button class="btn" id="rpOpen" disabled title="Допечатать обороты / перепечатать лица: отметьте листы по очереди, как они лежат в стопке">↻ Допечатать…</button>
+        <button class="btn" id="rpOpen" disabled title="Допечатка: дерево тетрадь → лист → сторона, несколько галочек. Печатается только отмеченное.">↻ Допечатать…</button>
         <button class="btn" id="tetOpen" hidden title="Печать по тетрадям: лица тетради → переворот → обороты → следующая (только сшивание)">🧵 По тетрадям</button><button class="btn" id="lvOpen" disabled title="По листам: проверка после печати — каждый бумажный лист, лицо и оборот рядом">По листам</button><button class="btn" id="rbOpen" disabled title="Перепечатать плохие: страницы, которые плохо напечатались, -> целые бумажные листы (лицо и оборот)">⚠ Плохие</button>
         <button class="btn wide" id="markPr" disabled title="отметить «напечатано» вручную (например, напечатано вне панели) или снять отметку">✓ Отметить напечатанным</button></div>
       <div class="hint" id="phint">Печать только после подтверждения</div>
@@ -3196,7 +3208,7 @@ $('calibDet').addEventListener('toggle',()=>{if($('calibDet').open)calLoad()});
 let RP=null; // {side:'back'|'front', q:[лист...], info:{front_only:[]}}
 const rpBody=()=>({chapter:cur,layout_key:LK||undefined,build:VIEW==='draft'?'draft':undefined,printer:selPrinter()});
 const rpLeafOfIdx=n=>Math.ceil(n/2);
-function rpOk(){return C&&C.built&&!C.pagesView&&VIEW!=='draft'}
+function rpOk(){return VIEW!=='draft'&&((C0&&C0.built)||(C&&C.built))}
 function rpSync(){const b=$('rpOpen');if(b)b.disabled=!rpOk();const rb=$('rbOpen');if(rb)rb.disabled=!(C&&VIEW!=='draft'&&(C.pagesView||C.built))}
 $('rbOpen').onclick=()=>reprintBad();
 var LEAFV=false,LVD=null,LVSEL=new Set(),LVLEAF=new Set();
@@ -3682,7 +3694,93 @@ function rpDecorate(){if(!RP)return;const g=$('grid');
   $('rpGo').disabled=!RP.q.length;$('rpHint').style.display=back&&(RP.info.front_only||[]).length?'':'none'}
 $('grid').addEventListener('click',ev=>{if(!RP)return;const e=ev.target.closest('.sheet:not(.pg)');if(!e)return;const k=e.querySelector('.chk');if(!k)return;
   ev.stopPropagation();ev.preventDefault();const L=rpLeafOfIdx(+k.dataset.k),i=RP.q.indexOf(L);i>=0?RP.q.splice(i,1):RP.q.push(L);rpDecorate()},true);
-$('rpOpen').onclick=rpEnter;$('rpExit').onclick=rpExit;
+function rpPagesOf(side){if(!side)return '';const p=(side.pages||[]).filter(x=>x!=null&&x!=='');return p.length?'стр. '+p.join(', '):''}
+function rpSideIds(it){const a=[];if(it.face&&it.face.index)a.push(it.face.index);if(it.back&&it.back.index)a.push(it.back.index);return a}
+function rpGroups(d){const groups=[],map=new Map();
+  (d.items||[]).forEach(it=>{if(!rpSideIds(it).length)return;const key=it.sig?String(it.sig.t):'all';
+    if(!map.has(key)){const g={key,title:it.sig?`Тетрадь ${it.sig.t}${d.tetrads?' / '+d.tetrads:''}`:'Листы',leaves:[]};map.set(key,g);groups.push(g)}
+    map.get(key).leaves.push(it)});
+  return groups}
+function rpClientSummary(sel,items){const fronts=[],backs=[];
+  (items||[]).forEach(it=>{if(it.face&&sel.has(it.face.index))fronts.push(it.leaf);if(it.back&&sel.has(it.back.index))backs.push(it.leaf)});
+  const leaves=[...new Set([...fronts,...backs])].sort((a,b)=>a-b);
+  if(!leaves.length)return 'Ничего не выбрано';
+  const word=plural(leaves.length,'лист','листа','листов'),nums=a=>a.join(', ');
+  const rev=PS&&PS.settings&&PS.settings.back_order==='reverse';
+  if(fronts.length&&backs.length)return `${leaves.length} ${word}: сначала лица (${nums(fronts)}), после подтверждения переворота обороты (${nums(backs)}), ${rev?'с последнего листа':'в порядке лиц'}. Порядок оборотов из настроек, не меняется.`;
+  if(fronts.length)return `${leaves.length} ${word}: только лица (${nums(fronts)}). Оборот не печатается.`;
+  return `${leaves.length} ${word}: только обороты (${nums(backs)}), ${rev?'с последнего листа':'в прямом порядке'}. Лицо не печатается.`}
+function rpTreeHtml(d){const groups=rpGroups(d);
+  if(!groups.length)return '<div class="meta">В сборке нет сторон для печати.</div>';
+  const all=groups.flatMap(g=>g.leaves.flatMap(rpSideIds));
+  const leafHtml=it=>{const ids=rpSideIds(it);const bits=[`Лист ${it.leaf}`];
+    if(it.sig)bits.push(`лист ${it.sig.j}/${it.sig.n}`);
+    const pp=[rpPagesOf(it.face),rpPagesOf(it.back)].filter(Boolean);if(pp.length)bits.push(pp.join(' · '));
+    const go=sides=>`<button type="button" class="btn rpgo" data-print="${sides.join(',')}">Распечатать</button>`;
+    const row=(side,name)=>side&&side.index?`<div class="rpside"><input type="checkbox" data-side="${side.index}" id="rps${side.index}"><label for="rps${side.index}">${name}${rpPagesOf(side)?' · '+esc(rpPagesOf(side)):''}</label>${go([side.index])}</div>`:'';
+    return `<details class="rplv"><summary><input type="checkbox" data-sides="${ids.join(',')}"><span>${esc(bits.join(' · '))}</span>${go(ids)}</summary>${row(it.face,'Лицо')}${row(it.back,'Оборот')}</details>`};
+  const grp=g=>{const ids=g.leaves.flatMap(rpSideIds);
+    return `<details class="rpgr"><summary><input type="checkbox" data-sides="${ids.join(',')}"><span>${esc(g.title)}</span><small class="meta">${g.leaves.length} ${plural(g.leaves.length,'лист','листа','листов')}</small></summary>${g.leaves.map(leafHtml).join('')}</details>`};
+  return `<div class="rptool"><input type="checkbox" data-sides="${all.join(',')}" id="rpAll"> <span>Всё</span> <button type="button" class="btn" id="rpNone">Снять</button></div>`+groups.map(grp).join('')}
+async function rpQuickPrint(sides){sides=(sides||[]).filter(Boolean);if(!sides.length)return;
+  let P;try{P=await api('/api/print/reprint',{...rpBody(),op:'preview',sides})}catch(e){return toast(e.message,true)}
+  const dry=$('rpDry')?$('rpDry').checked:!!(D&&D.force_dry);
+  const notes=(P.notes||[]).filter(Boolean).join('\n');
+  const ask=[P.summary||'',P.kind==='both'&&P.instruction?P.instruction:'',notes,dry?'Только проверка: на принтер ничего не уйдёт.':'Отправить на печать?'].filter(Boolean).join('\n\n');
+  if(!confirm(ask))return;
+  try{const j=await api('/api/print/reprint',{...rpBody(),op:'print',sides,dry_run:dry,...(await printDriverOpts())});
+    const cmd=j.plan&&j.plan.command||'';
+    toast((j.plan&&j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Отправлено:\n')+(j.summary||P.summary||'')+(j.pending?'\nЛица отправлены. Обороты — после подтверждения переворота.':'')+(cmd?'\n'+cmd:''));
+    if(j.pending&&typeof loadFlip==='function')await loadFlip();
+    if(window.mpPrintbarPoll)mpPrintbarPoll();
+    if(j.plan&&!j.plan.dry_run){await loadList();if(typeof reopenKeep==='function')await reopenKeep(cur)}
+  }catch(e){toast(e.message||String(e),true)}}
+async function rpTreeOpen(){if(!rpOk())return toast('Сначала соберите раскладку (не черновик)',true);
+  let d;try{d=await api('/api/leaves',{chapter:cur,layout_key:(LK&&VIEW!=='draft')?LK:undefined})}catch(e){return toast(e.message,true)}
+  if(!PS){try{await loadPS()}catch(e){}}
+  const items=d.items||[];const SEL=new Set();let armed='';
+  dlg(`<h3>Допечатка</h3>
+    <p class="meta">Дерево свёрнуто: тетрадь → лист → сторона. Галочка на родителе отмечает всех потомков; если отмечена только часть, родитель остаётся частично отмеченным. «Распечатать» у стороны или листа отправляет только её, после короткого подтверждения, без галочек.</p>
+    <div class="rptree" id="rpTree">${rpTreeHtml(d)}</div>
+    <div class="rpsum" id="rpSum"></div>
+    <label class="rpdry"><input type="checkbox" id="rpDry" checked ${D&&D.force_dry?'disabled':''}> только проверка (dry-run, ничего не отправлять)</label>`,async()=>{});
+  $('dlg2').classList.add('wide');
+  const root=$('rpTree'),sum=$('rpSum'),ok=$('d2o');
+  ok.textContent='Печать…';
+  const paint=()=>{root.querySelectorAll('input[data-side]').forEach(inp=>{inp.checked=SEL.has(+inp.dataset.side);inp.indeterminate=false});
+    root.querySelectorAll('input[data-sides]').forEach(inp=>{const ids=(inp.dataset.sides||'').split(',').map(Number).filter(Boolean);const n=ids.filter(i=>SEL.has(i)).length;
+      inp.checked=!!ids.length&&n===ids.length;inp.indeterminate=n>0&&n<ids.length});
+    const key=[...SEL].sort((a,b)=>a-b).join(',');
+    if(key!==armed){armed='';ok.textContent='Печать…'}
+    sum.textContent=rpClientSummary(SEL,items)};
+  root.querySelectorAll('summary').forEach(s=>s.addEventListener('click',ev=>{if(ev.target.closest('input,button'))ev.preventDefault()}));
+  root.querySelectorAll('.rpgo').forEach(b=>b.addEventListener('click',ev=>{ev.preventDefault();ev.stopPropagation();rpQuickPrint((b.dataset.print||'').split(',').map(Number).filter(Boolean))}));
+  root.querySelectorAll('input[type=checkbox]').forEach(inp=>{
+    inp.addEventListener('click',ev=>ev.stopPropagation());
+    inp.addEventListener('change',()=>{
+      if(inp.dataset.side){const i=+inp.dataset.side;inp.checked?SEL.add(i):SEL.delete(i)}
+      else{const ids=(inp.dataset.sides||'').split(',').map(Number).filter(Boolean);const allOn=ids.length&&ids.every(i=>SEL.has(i));ids.forEach(i=>allOn?SEL.delete(i):SEL.add(i))}
+      paint()});
+  });
+  const none=$('rpNone');if(none)none.onclick=()=>{SEL.clear();paint()};
+  paint();
+  ok.onclick=async()=>{if(ok.disabled)return;const sides=[...SEL].sort((a,b)=>a-b);
+    if(!sides.length){toast('Ничего не выбрано',true);return}
+    const key=sides.join(',');ok.disabled=true;
+    try{
+      if(armed!==key){const P=await api('/api/print/reprint',{...rpBody(),op:'preview',sides});
+        const notes=(P.notes||[]).filter(Boolean).map(esc).join('<br>');
+        sum.innerHTML=`<b>${esc(P.summary||'')}</b>`+(P.kind==='both'&&P.instruction?`<div class="meta">${esc(P.instruction)}</div>`:'')+(notes?`<div class="meta">${notes}</div>`:'');
+        armed=key;ok.textContent='Отправить на печать';return}
+      const j=await api('/api/print/reprint',{...rpBody(),op:'print',sides,dry_run:$('rpDry').checked,...(await printDriverOpts())});
+      $('modal2').classList.remove('on');
+      const cmd=j.plan&&j.plan.command||'';
+      toast((j.plan&&j.plan.dry_run?'Проверка (ничего не отправлено):\n':'Отправлено:\n')+(j.summary||'')+(j.pending?'\nЛица отправлены. Обороты — после подтверждения переворота.':'')+(cmd?'\n'+cmd:''));
+      if(j.pending&&typeof loadFlip==='function')await loadFlip();
+      if(window.mpPrintbarPoll)mpPrintbarPoll();
+      if(j.plan&&!j.plan.dry_run){await loadList();if(typeof reopenKeep==='function')await reopenKeep(cur)}
+    }catch(e){toast(e.message||String(e),true)}finally{ok.disabled=false}}}
+$('rpOpen').onclick=rpTreeOpen;$('rpExit').onclick=rpExit;
 $('rpUndo').onclick=()=>{if(RP){RP.q.pop();rpDecorate()}};$('rpClear').onclick=()=>{if(RP){RP.q=[];rpDecorate()}};
 $('rpHint').onclick=()=>{if(!RP)return;for(const L of RP.info.front_only||[])if(!RP.q.includes(L))RP.q.push(L);rpDecorate()};
 $('rpSide').querySelectorAll('button').forEach(b=>b.onclick=()=>{if(RP){RP.side=b.dataset.v;rpDecorate()}});
