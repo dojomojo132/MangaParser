@@ -453,8 +453,9 @@ def _chapters_payload() -> dict:
         print(f"[poster] пропуск: {e}")
     infos: dict = {}
     known = lib.get("chapters") or {}
+    shown = library.visible_names(lib)
     for d in present_list:
-        if (known.get(d.name) or {}).get("hidden"):
+        if d.name not in shown or (known.get(d.name) or {}).get("hidden"):
             continue
         infos[d.name] = chapter_info(d, lib=lib)
     for bid, rec in (lib.get("bundles") or {}).items():
@@ -467,7 +468,12 @@ def _chapters_payload() -> dict:
 
 
 def bundle_dirs(rec: dict) -> list[Path]:
-    return [CFG["input"] / n for n in rec["chapters"]]
+    """Папки склейки как записаны. Если папки нет — текущая версия той же главы, список не переписывается."""
+    try:
+        lib = library.load(CFG["out"])
+    except Exception:  # noqa: BLE001
+        lib = {}
+    return [library.bundle_chapter_dir(lib, CFG["input"], n) for n in (rec.get("chapters") or [])]
 
 
 def bundle_pages(rec: dict, include_excluded: bool = False) -> list[Path]:
@@ -1150,7 +1156,9 @@ def split_scope_chapters(name: str, scope: str = "item"):
     if scope in ("volume", "title"):
         if not fpid:
             raise ValueError("у этой главы нет тайтла")
-        allc = sorted((n for n, c in lib["chapters"].items() if not c.get("missing") and _final_proj(lib, c["project"]) == fpid), key=natural_key)
+        shown = library.visible_names(lib)
+        allc = sorted((n for n, c in lib["chapters"].items()
+                       if n in shown and not c.get("missing") and _final_proj(lib, c["project"]) == fpid), key=natural_key)
         if scope == "title":
             chs = allc
         else:
@@ -1832,8 +1840,9 @@ def up_targets(name: str, scope: str):
     if scope == "title":
         if not fpid:
             raise ValueError("у этой главы нет тайтла")
+        shown = library.visible_names(lib)
         chs = sorted((n for n, c in lib["chapters"].items()
-                      if not c.get("missing") and _final_proj(lib, c["project"]) == fpid), key=natural_key)
+                      if n in shown and not c.get("missing") and _final_proj(lib, c["project"]) == fpid), key=natural_key)
     return [n for n in chs if (CFG["input"] / n).is_dir()], fpid, lib
 
 

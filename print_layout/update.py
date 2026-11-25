@@ -91,8 +91,9 @@ def _have(lib: dict, pid: str, input_root: Path, out_root: Path) -> dict:
     p = lib["projects"][pid]
     vnum = {v["id"]: v.get("number") for v in library.src_volumes(lib, pid)}
     have = {}
+    shown = library.visible_names(lib)
     for name, c in lib["chapters"].items():
-        if library.src_owner(c) != pid or c.get("missing") or not _complete(input_root, out_root, name):
+        if name not in shown or library.src_owner(c) != pid or c.get("missing") or not _complete(input_root, out_root, name):
             continue
         have[(vkey(vnum.get(c.get("volume"))), nk(c.get("number")) or name)] = name
     return have
@@ -240,7 +241,7 @@ def execute(project: str, volumes: list[str] | None = None, input_root: Path = D
         try:
             metas = adapter.resolve(e["url"])
             for meta in metas[:1]:
-                dl = download_chapter(adapter, meta, input_root, log=log, progress=progress)
+                dl = download_chapter(adapter, meta, input_root, log=log, progress=progress, out_root=out_root)
                 library.register(Path(dl["folder"]), out_root)
                 n_pages = len(list_pages(Path(dl["folder"]))) if Path(dl["folder"]).is_dir() else 0
                 if not n_pages:  # честно: глава без страниц — не «скачано»
