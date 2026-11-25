@@ -5593,8 +5593,10 @@ class H(BaseHTTPRequestHandler):
                 want = resolve_printer(want_raw) if want_raw else (resolve_printer(None) or (printers()[0]["name"] if printers() else None))
                 st = duplex.effective_settings(want)
                 prof = _pp.match_profile(want)
+                from .print_calibration import catalog as _cal_catalog
                 return self._json({"settings": st, "auto_supported": duplex.supports_auto(want), "printer": want,
-                                   "profile_id": (prof or {}).get("id"), "back_order_source": "profile" if (prof and prof.get("back_order")) else "global"})
+                                   "profile_id": (prof or {}).get("id"), "back_order_source": "profile" if (prof and prof.get("back_order")) else "global",
+                                   "calibration_profiles": _cal_catalog(st.get("calibration_profiles"))})
             if path == "/api/print/pending":
                 from . import duplex
                 return self._json({"pending": duplex.pending_ordered(CFG["out"]), "current": duplex.current_id(CFG["out"]),
@@ -6460,8 +6462,10 @@ class H(BaseHTTPRequestHandler):
                 if prn and body.get("back_order") in ("forward", "reverse"):
                     _pp.save_back_order(prn, body["back_order"])
                     st = duplex.effective_settings(prn)
+                from .print_calibration import catalog as _cal_catalog
                 return self._json({"ok": True, "settings": st, "printer": prn,
-                                   "profile_id": ((_pp.match_profile(prn) or {}).get("id") if prn else None)})
+                                   "profile_id": ((_pp.match_profile(prn) or {}).get("id") if prn else None),
+                                   "calibration_profiles": _cal_catalog(st.get("calibration_profiles"))})
             if path == "/api/print/clear-queue":
                 # t355: сброс внутренней очереди панели; принтер/спулер не трогаются; только с подтверждением
                 if body.get("confirm") is not True:

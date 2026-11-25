@@ -22,7 +22,9 @@ from pathlib import Path
 
 BLANK = None  # пустая страница: протянуть лист без печати
 DEFAULTS = {"duplex": "manual", "back_order": "forward", "back_rotate": False,
-            "quality": "high", "mono": True, "descreen": False}  # quality: high|standard (DEVMODE PrintQuality -4|-3); mono: ч/б + лист в оттенках серого
+            "quality": "high", "mono": True, "descreen": False,
+            # имя профиля калибровки листа (print_calibration). «none» — без поправки.
+            "calibration": "ML-2015 80g"}  # quality: high|standard (DEVMODE PrintQuality -4|-3); mono: ч/б + лист в оттенках серого
 QUALITIES = ("high", "standard")
 MODES = ("off", "manual", "auto")
 NO_AUTO = ("MP220", "MP230", "MP250", "MP280", "MP150", "MP160", "MP210")
@@ -68,6 +70,16 @@ def save_settings(upd: dict) -> dict:
             cur["printer"] = v[:120]
         else:
             cur.pop("printer", None)
+    if "calibration" in upd or "calibration_profiles" in upd:
+        from .print_calibration import normalize_name, normalize_profiles
+        if "calibration_profiles" in upd:
+            extra = normalize_profiles(upd.get("calibration_profiles"))
+            if extra:
+                cur["calibration_profiles"] = extra
+            else:
+                cur.pop("calibration_profiles", None)
+        if "calibration" in upd:
+            cur["calibration"] = normalize_name(upd.get("calibration"), cur.get("calibration_profiles"))
     cfg["print"] = cur
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
