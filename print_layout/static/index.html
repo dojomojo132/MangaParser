@@ -1052,6 +1052,9 @@ html.lvblur{--cblur:14px}
       <div class="row" title="Порядок оборотов при ручном дуплексе. Для Samsung ML-2015 — обратный. Для Canon MP220 — прямой. Сохраняется в профиле принтера."><label>Порядок оборотов</label>
         <select id="prBo" style="flex:1;min-width:0"><option value="forward">прямой (1→N) — Canon / лицом вверх</option><option value="reverse">обратный (N→1) — Samsung / лицом вниз сверху</option></select></div>
       <div class="ohint" id="prBoHint" style="margin-top:-4px"></div>
+      <div class="row" title="Поправка готового листа перед отправкой на принтер. Числа — в пикселях при 600 dpi. «Без поправки» оставляет картинку как в сборке. Порядок оборотов не меняется."><label>Калибровка листа</label>
+        <select id="prCal" style="flex:1;min-width:0"></select></div>
+      <div class="ohint" id="prCalHint" style="margin-top:-4px">print.calibration. По умолчанию «ML-2015 80g»: лицо +21 px, оборот +3 px, масштаб по Y 277/281 от строки 236.</div>
     </div>
 <div class="sec calib" id="calibSec">
       <details id="calibDet"><summary><h3 style="display:inline">Калибровка и подача</h3></summary>
@@ -3095,7 +3098,9 @@ function unmergeDlg(pid){const p=D.tree.find(x=>x.id===pid);if(!p)return;
 /* ---------- двусторонняя печать ---------- */
 let PS=null,FLIP=[];
 async function loadPS(){try{const pr=($('printer')&&$('printer').value)||undefined;PS=await api('/api/print/settings'+(pr?('?printer='+encodeURIComponent(pr)):''))}catch(e){PS={settings:{duplex:'manual',back_order:'forward',back_rotate:false,quality:'high',mono:true},auto_supported:false}}prDrvSync()}
-function prDrvSync(){const st=(PS&&PS.settings)||{};if($('prQual')&&document.activeElement!==$('prQual'))$('prQual').value=st.quality==='standard'?'standard':'high';if($('prMono')&&document.activeElement!==$('prMono'))$('prMono').checked=st.mono!==false}
+function prDrvSync(){const st=(PS&&PS.settings)||{};if($('prQual')&&document.activeElement!==$('prQual'))$('prQual').value=st.quality==='standard'?'standard':'high';if($('prMono')&&document.activeElement!==$('prMono'))$('prMono').checked=st.mono!==false;calProfSync()}
+function calProfSync(){const sel=$('prCal');if(!sel||document.activeElement===sel)return;const cat=(PS&&PS.calibration_profiles)||[{name:'none',label:'Без поправки'},{name:'ML-2015 80g',label:'ML-2015, бумага 80 г'}];const cur=String(((PS&&PS.settings)||{}).calibration||'ML-2015 80g');sel.replaceChildren();for(const p of cat){const o=document.createElement('option');o.value=String(p.name);o.textContent=p.label||p.name;sel.appendChild(o)}if([...sel.options].some(o=>o.value===cur))sel.value=cur}
+async function calProfSave(){const pr=($('printer')&&$('printer').value)||undefined;try{const r=await api('/api/print/settings',{calibration:$('prCal').value,printer:pr});PS={...PS,...r,settings:r.settings};calProfSync();const lab=($('prCal').selectedOptions[0]||{}).textContent||$('prCal').value;toast('Калибровка листа: '+lab)}catch(e){toast(e.message,true)}}
 async function prDrvSave(){const quality=$('prQual').value==='standard'?'standard':'high',mono=!!$('prMono').checked,pr=($('printer')&&$('printer').value)||undefined;try{const r=await api('/api/print/settings',{quality,mono,printer:pr});PS={...PS,...r,settings:r.settings};prDrvSync();toast('Качество и цвет сохранены для всех печатей')}catch(e){toast(e.message,true)}}
 async function printDriverOpts(){if(!PS)await loadPS();const st=(PS&&PS.settings)||{};return{quality:st.quality==='standard'?'standard':'high',mono:st.mono!==false}}
 function boSyncUi(){const st=(PS&&PS.settings)||{};const v=st.back_order||'forward';if($('mBo'))$('mBo').value=v;if($('prBo'))$('prBo').value=v;if($('prBoRev'))$('prBoRev').checked=(v==='reverse');if($('mBoRev'))$('mBoRev').checked=(v==='reverse');
@@ -3116,6 +3121,7 @@ async function dupSave(){try{const pr=($('printer')&&$('printer').value)||undefi
 ['mDup','mBo','mRot'].forEach(id=>$(id).addEventListener('change',()=>{dupUpd();dupSave()}));
 if($('prQual'))$('prQual').addEventListener('change',prDrvSave);
 if($('prMono'))$('prMono').addEventListener('change',prDrvSave);
+if($('prCal'))$('prCal').addEventListener('change',calProfSave);
 async function dupOpen(){await loadPS();const st=PS.settings||{};
   $('mDupAuto').hidden=$('mDupAuto').disabled=!PS.auto_supported;
   $('mDup').value=(st.duplex==='auto'&&!PS.auto_supported)?'manual':(st.duplex||'manual');$('mRot').checked=!!st.back_rotate;boSyncUi();dupUpd()}

@@ -210,6 +210,15 @@ def job_devmode(h, name: str, dm, quality: str = "high", mono: bool = True, dupl
     return dm, accepted
 
 
+def _calibration_note(back: bool) -> dict:
+    """Какой профиль применится к этой стороне. Ошибка чтения настроек печать не останавливает."""
+    try:
+        from .print_calibration import describe
+        return describe(back)
+    except Exception:  # noqa: BLE001
+        return {"profile": None, "side": "back" if back else "front", "applied": False}
+
+
 def print_sheets(pngs: list, printer: str | None = None, dry_run: bool = True, title: str = "manga A4",
                  rotate180: bool = False, duplex_auto: bool = False, quality: str | None = None,
                  mono: bool | None = None, track=None, output: str | None = None, back: bool = False) -> dict:
@@ -277,6 +286,7 @@ def print_sheets(pngs: list, printer: str | None = None, dry_run: bool = True, t
                             "bottom": round((ph - caps["VERTRES"] - oy) / dpi * 25.4, 2)},
         "draw_rect_device_px": rect, "offset_mm": {"x": off_mm[0], "y": off_mm[1]}, "back": back,
         "back_offset_mm": {"x": back_mm[0], "y": back_mm[1]},
+        "calibration": _calibration_note(back),
         "command": f"GDI: StartDoc('{title}') → для каждого PNG StartPage / StretchDIBits{rect} / EndPage → EndDoc"
                    f" на «{name}», A4 альбом, 1:1",
     }
@@ -316,7 +326,11 @@ def print_sheets(pngs: list, printer: str | None = None, dry_run: bool = True, t
                 raise RuntimeError("StartPage не удался")
             if p is not None:
                 with Image.open(p) as im:
+                    # Калибровка в пикселях листа, до поворота под подачу. Файл сборки не меняется.
+                    from .print_calibration import apply_sheet, image_dpi
+                    sheet_dpi = image_dpi(im)
                     im = im.convert("L" if mono else "RGB")  # серый только при отправке, файл сборки не меняется
+                    im = apply_sheet(im, "back" if back else "front", dpi=sheet_dpi)
                     if im.height > im.width:  # книжный формат (A4 книжный) -> альбомная подача, 1:1
                         im = im.rotate(90, expand=True)
                     if rotate180:
