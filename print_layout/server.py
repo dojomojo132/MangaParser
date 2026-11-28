@@ -2453,7 +2453,9 @@ def _swap_dir(src: Path, dst: Path, base: Path, *, retire: str | None = None, ch
 def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress, force: bool = False) -> dict:
     """Собирает (если отпечаток не совпал) в рабочую папку главы через временную папку и подмену.
 
-    force=True — не брать готовую сборку этого ключа. Старая уезжает в корзину.
+    force=True — не отдавать готовую сборку этого ключа как есть: собрать заново.
+    Листы с тем же отпечатком копируются из прежней раскладки (её папка ещё на месте).
+    Старая сборка после этого уезжает в корзину. Черновик по-прежнему с нуля.
     При активном пресете конвейера сбрасывается только кеш листов (раскладка, дизер, PDF).
     Страницы (сглаживание, апскейл, кривая) из кеша. Нет кеша — обычная сборка A4 останавливается.
     Считает их кнопка «Обработать».
@@ -2487,7 +2489,9 @@ def work_build(d, nm: str, opts: Options, key: str, draft: bool, log, progress, 
         stage = base / f".stage-{uuid.uuid4().hex[:6]}"
         t0 = time.time()
         prev = work / nm
-        reuse_from = None if force or draft or not (prev / "manifest.json").is_file() else prev
+        # force тоже переиспользует листы: папка ещё не в корзине, layout_reuse_plan решит, что рисовать.
+        # Черновик — всегда с нуля.
+        reuse_from = None if draft or not (prev / "manifest.json").is_file() else prev
         try:
             res = build_item(d, opts, log, progress, out_root=stage, reuse_from=reuse_from)
             lk = print_lock(nm)  # печать могла начаться, пока собирали

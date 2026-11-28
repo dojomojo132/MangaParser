@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -138,9 +139,76 @@ def check_count_and_settings() -> None:
         print(f"ok: другое число листов ({first['sheets']} → {grown['sheets']}) и смена rtl — сборка с нуля")
 
 
+def check_code_ver_ignores_panel() -> None:
+    """Правка панели не сбрасывает переиспользование: эти файлы не входят в CODE_VER."""
+    panel = ("server.py", "library.py", "duplex.py", "printing.py", "bottasks.py")
+    pixels = ("layout.py", "draft.py", "cover.py", "cover_art.py", "cover_sheet.py", "cover_case.py",
+              "reading.py", "pdf.py", "normalize.py", "dither.py", "descreen.py",
+              "pipeline.py", "pipe_layout.py", "upscale.py")
+    for name in panel:
+        assert name not in L.CODE_VER_FILES, name
+    for name in pixels:
+        assert name in L.CODE_VER_FILES, name
+    before = L._calc_code_ver()
+    orig = Path.read_bytes
+
+    def wrapped(self, *a, **k):
+        data = orig(self, *a, **k)
+        if self.name in ("server.py", "library.py"):
+            return data + b"\n# panel only\n"
+        return data
+
+    Path.read_bytes = wrapped
+    try:
+        after = L._calc_code_ver()
+    finally:
+        Path.read_bytes = orig
+    assert before == after, (before, after)
+    print("ok: server.py и library.py не меняют CODE_VER")
+
+
+def check_force_reuses_unchanged_sheets() -> None:
+    """Кнопка «Пересобрать» (force) копирует листы с тем же отпечатком и рисует только изменённый."""
+    import print_layout.server as server
+    with tempfile.TemporaryDirectory(prefix="reuse-force-") as raw:
+        root = Path(raw)
+        src = root / "downloads" / "ch"
+        pages = make_pages(src, 4)
+        out = root / "print_out" / "a4"
+        out.mkdir(parents=True)
+        old = dict(server.CFG)
+        server.CFG["out"] = out
+        server.CFG["input"] = root / "downloads"
+        server.CFG["force_dry"] = True
+        try:
+            o = opts()
+            first = server.work_build(src, "ch", o, "k", False, quiet, None, force=False)
+            assert int(first.get("reused_sheets") or 0) == 0
+            man_dir = out / "_cache" / "ch" / server.WORK_KEY / "ch"
+            man = json.loads((man_dir / "manifest.json").read_text(encoding="utf-8"))
+            n = man["sheets"]
+            again = server.work_build(src, "ch", o, "k", False, quiet, None, force=True)
+            assert again["reused_sheets"] == n == again["sheets"], again
+            last = pages[-1]
+            im = Image.new("RGB", (640, 960), (255, 255, 255))
+            ImageDraw.Draw(im).rectangle((40, 40, 400, 700), fill=(200, 20, 20))
+            im.save(last)
+            changed = server.work_build(src, "ch", o, "k", False, quiet, None, force=True)
+            touched = sheets_with(json.loads((man_dir / "manifest.json").read_text(encoding="utf-8")), last.name)
+            assert touched, last.name
+            assert changed["sheets"] == n
+            assert changed["reused_sheets"] == n - len(touched), changed
+        finally:
+            server.CFG.clear()
+            server.CFG.update(old)
+    print("ok: force без правок — все листы, с одной страницей — только её листы")
+
+
 if __name__ == "__main__":
     check_tail("normal")
     check_tail("saddle")
     check_order()
     check_count_and_settings()
+    check_code_ver_ignores_panel()
+    check_force_reuses_unchanged_sheets()
     print("reuse layout: all checks passed")
