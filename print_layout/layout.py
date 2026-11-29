@@ -1790,11 +1790,13 @@ def _shift_toward_spine(cell: Image.Image, creep_px: int, spine_on_right: bool) 
     return out
 
 
-# t281: версия кода сборки = хеш содержимого всех файлов, влияющих на вид и состав листов (не mtime).
-# Входит в ключ кеша раскладки и пишется в manifest ("code_ver"): сборка другим кодом не подставляется как текущая.
-CODE_VER_FILES = ("layout.py", "draft.py", "cover.py", "cover_art.py", "cover_sheet.py", "reading.py", "library.py", "pdf.py",
-                  "duplex.py", "printing.py", "server.py", "bottasks.py", "upscale.py", "descreen.py",
-                  "pipeline.py", "dither.py", "pipe_layout.py", "normalize.py")
+# t281: версия кода сборки = хеш файлов, которые рисуют пиксели листов (не mtime).
+# Панель (server.py, library.py, duplex.py, printing.py, bottasks.py) листы не рисует:
+# подпись главы и имя склейки уже в отпечатке листа (sheet_src_fp), настройки — в options и cfg_fp.
+# Входит в ключ кеша и в manifest ("code_ver").
+CODE_VER_FILES = ("layout.py", "draft.py", "cover.py", "cover_art.py", "cover_sheet.py", "cover_case.py",
+                  "reading.py", "pdf.py", "normalize.py", "dither.py", "descreen.py",
+                  "pipeline.py", "pipe_layout.py", "upscale.py")
 
 
 def _calc_code_ver() -> str:
