@@ -7,6 +7,8 @@ GPU сервиса делает descreen → 4× → кривую. Панель 
 
 Токен читается из MANGA_PIPELINE_TOKEN или из файла в профиле пользователя
 (%USERPROFILE%\\.manga_pipeline_token). В логи и исключения не попадает.
+URL читается из MANGA_PIPELINE_URL или из файла в профиле пользователя
+(%USERPROFILE%\\.manga_pipeline_url).
 """
 from __future__ import annotations
 
@@ -29,7 +31,7 @@ from . import pipeline
 
 Image.MAX_IMAGE_PIXELS = None
 
-DEFAULT_BASE = "https://vgumen7--manga-pipeline-api-api.us-east.modal.run"
+DEFAULT_BASE = ""
 MAX_UPLOAD = 80 * 1024 * 1024
 # Сервис поднимает до 8 GPU. Одна глава их занимает. Два задания сразу прячут холодный
 # старт: следующее создаётся и грузится, пока текущее ещё считается. Больше двух
@@ -173,8 +175,43 @@ def load_token() -> str:
     return ""
 
 
+def url_paths() -> list[Path]:
+    """Кандидаты файла URL вне репозитория. Можно переопределить MANGA_PIPELINE_URL_FILE."""
+    found: list[Path] = []
+    explicit = (os.environ.get("MANGA_PIPELINE_URL_FILE") or "").strip()
+    if explicit:
+        found.append(Path(explicit))
+    home = (os.environ.get("USERPROFILE") or os.environ.get("HOME") or "").strip()
+    if not home:
+        home = str(Path.home())
+    found.append(Path(home) / ".manga_pipeline_url")
+    uniq: list[Path] = []
+    seen = set()
+    for p in found:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            uniq.append(p)
+    return uniq
+
+
 def base_url() -> str:
-    return (os.environ.get("MANGA_PIPELINE_URL") or DEFAULT_BASE).rstrip("/")
+    """Базовый URL облака. Пустая строка — не задан."""
+    env = (os.environ.get("MANGA_PIPELINE_URL") or "").strip()
+    if env:
+        return env.rstrip("/")
+    for path in url_paths():
+        try:
+            if not path.is_file():
+                continue
+            for line in path.read_text(encoding="utf-8-sig").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    return line.rstrip("/")
+        except OSError:
+            continue
+    return (DEFAULT_BASE or "").rstrip("/")
+
 
 
 def token_configured() -> bool:
@@ -852,8 +889,14 @@ def run_cloud(files, *, chapter: str, preset: str | None = None, from_scratch: b
                 "Нет токена облака. Задайте переменную окружения MANGA_PIPELINE_TOKEN "
                 "или положите токен одной строкой в файл %USERPROFILE%\\.manga_pipeline_token (вне репозитория)."
             )
+        base = (base or base_url()).rstrip("/")
+        if not base:
+            raise cloud_fail(
+                "Нет URL облака. Задайте переменную окружения MANGA_PIPELINE_URL "
+                "или положите URL одной строкой в файл %USERPROFILE%\\.manga_pipeline_url (вне репозитория)."
+            )
         client = CloudClient(
-            base=base or base_url(), token=token, http=http or default_http, log=log,
+            base=base, token=token, http=http or default_http, log=log,
             sleep=sleep, timeout=timeout if timeout is not None else float(os.environ.get("MANGA_PIPELINE_TIMEOUT") or 3 * 3600),
         )
         try:
