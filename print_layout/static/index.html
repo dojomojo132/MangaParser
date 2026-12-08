@@ -966,6 +966,7 @@ html.lvblur{--cblur:14px}
         <div class="ohint">Встроенные пресеты (Samsung лазер, серый 600) нельзя перезаписать или удалить — только скопировать. Старые настройки апскейла и доводки ниже не убраны: они для пути «как сейчас».</div>
       </div>
       <div id="upFin" style="display:none">
+        <div class="row" title="Уровни + резкость — как раньше. Только резкость — та же нерезкая маска, без подтяжки чёрного и гаммы. Старые главы без этого поля остаются с уровнями."><label>Состав доводки</label><select id="upLevels"><option value="both">Доводка: уровни + резкость</option><option value="sharp">Доводка: только резкость</option></select></div>
         <div class="row" title="Готовые пресеты силы доводки: мягко — светлые тени и слабая резкость (по умолчанию, чтобы печать не заливало), сильно — как в тесте t316 (чёрная 14 / белая 244, резкость 60%)."><label>Сила доводки</label><select id="upPreset"><option value="soft">мягко</option><option value="mid">средне</option><option value="strong">сильно</option><option value="custom" disabled hidden>своя</option></select></div>
         <div class="row" title="Чёрная точка, белая точка и гамма. Чем сильнее, тем чернее тени и контрастнее страница; «мягко» слегка осветляет полутона."><label>Тени (чёрная точка / гамма)</label><select id="upTone"><option value="soft">мягко</option><option value="mid">средне</option><option value="strong">сильно</option></select></div>
         <div class="row" title="Нерезкая маска (радиус 1,0 px, порог 3). «нет» — только уровни."><label>Резкость</label><select id="upSharp"><option value="off">нет</option><option value="soft">мягко</option><option value="mid">средне</option><option value="strong">сильно</option></select></div>
@@ -3510,7 +3511,8 @@ function dsSyncUi(){const on=!!(PS&&PS.settings&&PS.settings.descreen);const a=$
 async function upLoad(body){const nm=cur;clearTimeout(UPT);try{const j=await api('/api/upscale',{name:nm,op:'get',...(body||{})});if(nm!==cur)return;const was=UP&&UP.job;UP=j;upShow();
   if(j.job)UPT=setTimeout(upLoad,1500);else if(was){await openChapter(cur,true);}}catch(e){if($('upSt'))$('upSt').textContent=e.message}}
 function upFinHint(j){const t=j.tones[j.tone],s=j.sharps[j.sharp],g=(t.gamma+'').replace('.',',');
-  return `Тени: чёрная точка ${t.black}, белая ${t.white}, гамма ${g} · резкость: ${s?s.percent+'% (σ '+(s.radius+'').replace('.',',')+', порог '+s.threshold+')':'нет'}. Серый, оригинальный размер`+(j.mode==='up2f'?' ×2':'')+'.'}
+  const lv=j.levels==='sharp'?'только резкость, уровни выключены':`тени: чёрная точка ${t.black}, белая ${t.white}, гамма ${g}`;
+  return `${lv} · резкость: ${s?s.percent+'% (σ '+(s.radius+'').replace('.',',')+', порог '+s.threshold+')':'нет'}. Серый, оригинальный размер`+(j.mode==='up2f'?' ×2':'')+'.'}
 function upSkipText(j){const r=j.skip_reasons||{};const parts=[];
   if(r.dpi)parts.push(r.dpi+' уже достаточно dpi на листе');
   if(r.width)parts.push(r.width+' (старый порог по ширине)');
@@ -3528,6 +3530,7 @@ function upShow(){if(!UP)return;const j=UP,t=j.title,bd=C0&&C0.kind==='bundle',f
   $('upChL').textContent=bd?'Обработка глав склейки':'Обработка этой главы';
   const fin=(mv!=='mixed'&&tg.f)||mv==='mixed'||j.finish_modes.includes(j.mode);$('upFin').style.display=fin?'':'none';
   if(foc!=='upTone')$('upTone').value=j.tone;if(foc!=='upSharp')$('upSharp').value=j.sharp;
+  if(foc!=='upLevels'&&$('upLevels'))$('upLevels').value=j.levels==='sharp'?'sharp':'both';
   if(foc!=='upPreset')$('upPreset').value=(j.tone===j.sharp&&UPPRESETS.includes(j.tone))?j.tone:'custom';
   $('upFinHint').textContent=upFinHint(j);
   const many=t&&t.chapters>(bd?j.chapters.length:1);$('upTRow').style.display=many?'':'none';
@@ -3550,7 +3553,7 @@ function upShow(){if(!UP)return;const j=UP,t=j.title,bd=C0&&C0.kind==='bundle',f
   paintProc($('upStDovod'), upKindLine('fin').text, upKindLine('fin').cls);
   if(document.activeElement&&!['upExe','upModels','upModel','upFactor','upMinDpi','upTile','upAuto','upBackend','upCloudModel'].includes(document.activeElement.id)){const s=j.settings;$('upExe').value=s.exe;$('upModels').value=s.models;$('upModel').value=s.model;$('upFactor').value=s.factor;if($('upMinDpi'))$('upMinDpi').value=s.min_dpi;if($('upTile'))$('upTile').value=s.tile;$('upAuto').checked=!!s.autosplit;if($('upBackend'))$('upBackend').value=(s.backend==='cloud'?'cloud':'local');if($('upCloudModel'))$('upCloudModel').value=s.cloud_model||'MangaJaNai-2x';upBackendSync()}}
 async function upSet(scope,v){try{UP=await api('/api/upscale',{name:cur,op:'set',scope,enqueue:false,...v});upShow();toast(UP.mode==='off'?'Без обработки: листы из оригиналов':'Режим записан. Запуск — кнопка «Обработать».');await openChapter(cur,true);upLoad()}catch(e){toast(e.message,true);upLoad()}}
-function upVals(){const m=$('upMode').value,v={tone:$('upTone').value,sharp:$('upSharp').value};
+function upVals(){const m=$('upMode').value,v={tone:$('upTone').value,sharp:$('upSharp').value,levels:($('upLevels')&&$('upLevels').value==='sharp')?'sharp':'both'};
   if(m==='mixed')return v;
   const u=!!$('upUpscale')&&$('upUpscale').checked,f=!!$('upDovod')&&$('upDovod').checked;
   v.mode=upModeFromToggles(u,f);$('upMode').value=v.mode;return v}
@@ -3561,6 +3564,7 @@ if($('upDescreen'))$('upDescreen').onchange=()=>dsSave($('upDescreen').checked);
 if($('mDescreen'))$('mDescreen').addEventListener('change',()=>dsSave($('mDescreen').checked));
 $('upPreset').onchange=()=>{const p=$('upPreset').value;if(!UPPRESETS.includes(p))return;$('upTone').value=p;$('upSharp').value=p;upSet('chapter',upVals())};
 $('upTone').onchange=$('upSharp').onchange=()=>upSet('chapter',upVals());
+if($('upLevels'))$('upLevels').onchange=()=>upSet('chapter',upVals());
 $('upTitleBtn').onclick=()=>{const v=upVals();if(v.mode===undefined)v.mode=(UP&&UP.title&&UP.title.mode&&UP.title.mode!=='mixed')?UP.title.mode:'up15';upSet('title',v)};
 $('upRun').onclick=async()=>{try{UP=await api('/api/upscale',{name:cur,op:'run',scope:'chapter'});upShow();upLoad()}catch(e){toast(e.message,true)}};
 $('upStop').onclick=async()=>{if(!UP||!UP.job)return;try{await api('/api/jobs/cancel',{id:UP.job.id});toast('Останавливаю обработку…')}catch(e){toast(e.message,true)}};

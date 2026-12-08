@@ -1939,6 +1939,7 @@ def up_view(name: str) -> dict:
     return {"ok": True, "name": name, "chapters": st, "enabled": bool(st) and all(s["enabled"] for s in st),
             "mode": (next(iter(md)) if len(md) == 1 else "mixed") if st else "off",
             "tone": fs["tone"] if fs else upscale.DEF_TONE, "sharp": fs["sharp"] if fs else upscale.DEF_SHARP,
+            "levels": (fs.get("levels") if fs else None) or "both",
             "mixed": len(sels) > 1,
             "modes": [{"id": m, "name": upscale.MODE_NAMES[m]} for m in upscale.MODES],
             "tones": upscale.TONES, "sharps": upscale.SHARPS, "finish_modes": list(upscale.FINISH_MODES),
@@ -1997,7 +1998,7 @@ def up_api(body: dict) -> dict:
             if prob:
                 raise ValueError("Апскейл: " + prob)
         for n, m in plan.items():
-            upscale.set_mode(n, m, bt, bs)
+            upscale.set_mode(n, m, bt, bs, body.get("levels"))
         if scope == "title" and fpid:
             m0 = next(iter(set(plan.values()))) if len(set(plan.values())) == 1 else "mixed"
             library.set_project_flag(CFG["out"], fpid, "upscale", m0 != "off")

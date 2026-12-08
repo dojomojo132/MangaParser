@@ -210,17 +210,41 @@ def norm_sharp(s) -> str:
     return s if s in SHARPS else DEF_SHARP
 
 
-def vkey(mode: str, tone: str = DEF_TONE, sharp: str = DEF_SHARP) -> str | None:
-    """Имя варианта = подпапка downloads_up. None - без обработки."""
+def norm_levels(v) -> str:
+    """both — уровни и резкость (как раньше, если поля нет). sharp — только резкость."""
+    s = str(v or "").strip().lower()
+    if s in ("sharp", "sharp_only", "only_sharp"):
+        return "sharp"
+    return "both"
+
+
+def levels_on(v) -> bool:
+    return norm_levels(v) != "sharp"
+
+
+def chapter_levels(chapter: str) -> str:
+    return norm_levels(load_state(chapter).get("levels"))
+
+
+def vkey(mode: str, tone: str = DEF_TONE, sharp: str = DEF_SHARP, levels: str = "both") -> str | None:
+    """Имя варианта = подпапка downloads_up. None - без обработки.
+
+    «уровни + резкость» оставляет прежнее имя (fin_soft_soft). «только резкость» добавляет _sharp,
+    чтобы старый кеш не подставился.
+    """
     if mode == "up15":
         return "up15"
     if mode in FINISH_MODES:
-        return f"{mode}_{norm_tone(tone)}_{norm_sharp(sharp)}"
+        base = f"{mode}_{norm_tone(tone)}_{norm_sharp(sharp)}"
+        return base if levels_on(levels) else base + "_sharp"
     return None
 
 
-def finish_sig(tone: str, sharp: str) -> str:
-    return json.dumps([TONES[norm_tone(tone)], SHARPS[norm_sharp(sharp)]], sort_keys=True)
+def finish_sig(tone: str, sharp: str, levels: str = "both") -> str:
+    payload = [TONES[norm_tone(tone)], SHARPS[norm_sharp(sharp)]]
+    if not levels_on(levels):
+        payload.append({"levels": "sharp"})
+    return json.dumps(payload, sort_keys=True)
 
 
 def backend_of(c: dict | None = None) -> str:
@@ -234,7 +258,8 @@ def _cloud_identity(c: dict) -> tuple[str, int]:
     return canonical_model(c.get("cloud_model") or "MangaJaNai-2x")
 
 
-def cfg_fp(c: dict | None = None, mode: str = "up15", tone: str = DEF_TONE, sharp: str = DEF_SHARP) -> str:
+def cfg_fp(c: dict | None = None, mode: str = "up15", tone: str = DEF_TONE, sharp: str = DEF_SHARP,
+           levels: str = "both") -> str:
     """Отпечаток настроек варианта. t413: вместо max_width — min_dpi (старый кеш с пропуском по ширине сбрасывается).
 
     Локальный отпечаток не меняется от появления поля backend. Облако — отдельная строка,
@@ -243,15 +268,15 @@ def cfg_fp(c: dict | None = None, mode: str = "up15", tone: str = DEF_TONE, shar
     c = c or cfg()
     md = int(c.get("min_dpi") or DEFAULTS["min_dpi"])
     if mode == "fin":
-        s = f"fin|{c['quality']}|{finish_sig(tone, sharp)}"
+        s = f"fin|{c['quality']}|{finish_sig(tone, sharp, levels)}"
     elif backend_of(c) == "cloud":
         name, scale = _cloud_identity(c)
         if mode == "up2f":
-            s = f"cloud|{name}|{scale}|2.0|{md}|{c['quality']}|up2f|{finish_sig(tone, sharp)}"
+            s = f"cloud|{name}|{scale}|2.0|{md}|{c['quality']}|up2f|{finish_sig(tone, sharp, levels)}"
         else:
             s = f"cloud|{name}|{scale}|{c['factor']}|{md}|{c['quality']}"
     elif mode == "up2f":
-        s = f"{c['model']}|2.0|{md}|{c['quality']}|{NATIVE_SCALE}|up2f|{finish_sig(tone, sharp)}"
+        s = f"{c['model']}|2.0|{md}|{c['quality']}|{NATIVE_SCALE}|up2f|{finish_sig(tone, sharp, levels)}"
     else:
         s = f"{c['model']}|{c['factor']}|{md}|{c['quality']}|{NATIVE_SCALE}"
     return hashlib.sha1(s.encode("utf-8")).hexdigest()[:8]
@@ -338,11 +363,13 @@ def is_enabled(chapter: str) -> bool:
 def vstate(chapter: str, key: str | None = None) -> dict:
     """Состояние варианта (по умолчанию - выбранного): done, cfg_fp, pages, updated, ..."""
     if key is None:
-        key = vkey(*selection(chapter))
+        mode, tone, sharp = selection(chapter)
+        key = vkey(mode, tone, sharp, chapter_levels(chapter))
     return dict((load_state(chapter).get("variants") or {}).get(key) or {}) if key else {}
 
 
-def set_mode(chapter: str, mode: str, tone: str | None = None, sharp: str | None = None) -> dict:
+def set_mode(chapter: str, mode: str, tone: str | None = None, sharp: str | None = None,
+             levels: str | None = None) -> dict:
     mode = norm_mode(mode)
     with _LK:
         st = _copy(load_state(chapter))
@@ -353,6 +380,8 @@ def set_mode(chapter: str, mode: str, tone: str | None = None, sharp: str | None
         st["enabled"] = mode != "off"
         st["tone"] = norm_tone(tone) if tone else t0
         st["sharp"] = norm_sharp(sharp) if sharp else s0
+        if levels is not None:
+            st["levels"] = norm_levels(levels)
         st.setdefault("variants", {})
         st.pop("error", None) if mode == "off" else None
         _write_state(chapter, st)
@@ -378,7 +407,7 @@ def set_error(chapter: str, msg: str) -> None:
 
 def current_fp(chapter: str) -> str:
     mode, tone, sharp = selection(chapter)
-    return cfg_fp(None, mode, tone, sharp)
+    return cfg_fp(None, mode, tone, sharp, chapter_levels(chapter))
 
 
 def is_ready(chapter: str) -> bool:
@@ -387,7 +416,7 @@ def is_ready(chapter: str) -> bool:
     if mode == "off":
         return False
     v = vstate(chapter)
-    return bool(v.get("done") and v.get("cfg_fp") == cfg_fp(None, mode, tone, sharp))
+    return bool(v.get("done") and v.get("cfg_fp") == cfg_fp(None, mode, tone, sharp, chapter_levels(chapter)))
 
 
 def is_active(chapter: str) -> bool:
@@ -451,7 +480,8 @@ def substitute(chapter_dir, files: list, pipe_on=None) -> list:
     d = Path(chapter_dir)
     if d.parent == r or d.parent.parent == r or not is_active(d.name):
         return files
-    key = vkey(*selection(d.name))
+    mode, tone, sharp = selection(d.name)
+    key = vkey(mode, tone, sharp, chapter_levels(d.name))
     pages = vstate(d.name).get("pages") or {}
     out = []
     for p in files:
@@ -483,7 +513,7 @@ def fingerprint(chapter: str) -> str:
     v = vstate(chapter)
     if mode == "up15":
         return f"{v.get('cfg_fp')}:{v.get('updated')}"
-    return f"{vkey(mode, tone, sharp)}:{v.get('cfg_fp')}:{v.get('updated')}"
+    return f"{vkey(mode, tone, sharp, chapter_levels(chapter))}:{v.get('cfg_fp')}:{v.get('updated')}"
 
 
 def pages_fp(pages) -> str:
@@ -500,6 +530,7 @@ def status(chapter: str, src_dir) -> dict:
     st = load_state(chapter)
     c = cfg()
     mode, tone, sharp = selection(chapter)
+    lv = chapter_levels(chapter)
     v = vstate(chapter)
     pages = v.get("pages") or {}
     total = 0
@@ -510,7 +541,7 @@ def status(chapter: str, src_dir) -> dict:
         pass
     up = sum(1 for e in pages.values() if e.get("up"))
     skipped = sum(1 for e in pages.values() if e.get("skip"))
-    key = vkey(mode, tone, sharp)
+    key = vkey(mode, tone, sharp, lv)
     ready = is_ready(chapter)
     other = sorted(k for k, x in (st.get("variants") or {}).items() if x.get("done") and k != key)
     mismatch = mode != "off" and not ready and bool(other)
@@ -534,8 +565,9 @@ def status(chapter: str, src_dir) -> dict:
             err += " — " + "; ".join(f"{x['file']}: {x['error']}" for x in page_errors[:3])
     if nerr:
         warnings.append(err)
-    return {"chapter": chapter, "enabled": mode != "off", "mode": mode, "tone": tone, "sharp": sharp, "variant": key,
-            "done": bool(v.get("done")), "fresh": bool(key) and v.get("cfg_fp") == cfg_fp(c, mode, tone, sharp),
+    return {"chapter": chapter, "enabled": mode != "off", "mode": mode, "tone": tone, "sharp": sharp,
+            "levels": lv, "variant": key,
+            "done": bool(v.get("done")), "fresh": bool(key) and v.get("cfg_fp") == cfg_fp(c, mode, tone, sharp, lv),
             "active": is_active(chapter), "ready": ready, "total": total, "upscaled": up, "skipped": skipped,
             "errors": int(v.get("errors") or 0), "factor": v.get("factor"), "model": v.get("model"),
             "updated": v.get("updated"), "seconds": v.get("seconds"), "error": err,
@@ -606,10 +638,15 @@ def tone_lut(tone: str) -> list:
     return lut
 
 
-def finish_image(im, tone: str = DEF_TONE, sharp: str = DEF_SHARP):
-    """Доводка: градации серого -> уровни/гамма -> нерезкая маска. Возвращает изображение 'L' того же размера."""
+def finish_image(im, tone: str = DEF_TONE, sharp: str = DEF_SHARP, levels: str = "both"):
+    """Доводка: градации серого, затем уровни/гамма (если не «только резкость») и нерезкая маска.
+
+    levels пустой или both — как раньше. sharp — та же маска, без подтяжки чёрного.
+    """
     from PIL import ImageFilter
-    g = _flatten(im).convert("L").point(tone_lut(tone))
+    g = _flatten(im).convert("L")
+    if levels_on(levels):
+        g = g.point(tone_lut(tone))
     s = SHARPS[norm_sharp(sharp)]
     if s:
         g = g.filter(ImageFilter.UnsharpMask(radius=s["radius"], percent=s["percent"], threshold=s["threshold"]))
@@ -701,21 +738,22 @@ def catchup_names(statuses, running=(), already=()) -> list:
     return out
 
 
-def page_hash(p: Path, c: dict, mode: str = "up15", tone: str = DEF_TONE, sharp: str = DEF_SHARP) -> str:
+def page_hash(p: Path, c: dict, mode: str = "up15", tone: str = DEF_TONE, sharp: str = DEF_SHARP,
+              levels: str = "both") -> str:
     h = hashlib.sha1()
     md = int(c.get("min_dpi") or DEFAULTS["min_dpi"])
     if mode == "fin":
-        h.update(f"fin|{c['quality']}|{finish_sig(tone, sharp)}|".encode("utf-8"))
+        h.update(f"fin|{c['quality']}|{finish_sig(tone, sharp, levels)}|".encode("utf-8"))
     elif backend_of(c) == "cloud":
         name, scale = _cloud_identity(c)
         if mode == "up2f":
-            h.update(f"cloud|{name}|{scale}|2.0|{md}|{c['quality']}|up2f|{finish_sig(tone, sharp)}|".encode("utf-8"))
+            h.update(f"cloud|{name}|{scale}|2.0|{md}|{c['quality']}|up2f|{finish_sig(tone, sharp, levels)}|".encode("utf-8"))
         else:
             h.update(f"cloud|{name}|{scale}|{c['factor']}|{md}|{c['quality']}|".encode("utf-8"))
     elif mode == "up15":
         h.update(f"{c['model']}|{c['factor']}|{md}|{c['quality']}|{NATIVE_SCALE}|".encode("utf-8"))
     else:
-        h.update(f"{c['model']}|2.0|{md}|{c['quality']}|{NATIVE_SCALE}|up2f|{finish_sig(tone, sharp)}|".encode("utf-8"))
+        h.update(f"{c['model']}|2.0|{md}|{c['quality']}|{NATIVE_SCALE}|up2f|{finish_sig(tone, sharp, levels)}|".encode("utf-8"))
     with open(p, "rb") as f:
         for blk in iter(lambda: f.read(1 << 20), b""):
             h.update(blk)
@@ -827,6 +865,7 @@ def process_chapter(src_dir, on_progress=None, log=None, cancelled=lambda: False
     mode = norm_mode(mode, m0) if mode else m0
     tone = norm_tone(tone) if tone else t0_
     sharp = norm_sharp(sharp) if sharp else s0_
+    lv = chapter_levels(d.name)
     if mode == "off":
         return {"total": 0, "cached": 0, "skipped": 0, "processed": 0, "errors": 0, "seconds": 0, "upscaled": 0}
     c = cfg()
@@ -834,14 +873,14 @@ def process_chapter(src_dir, on_progress=None, log=None, cancelled=lambda: False
         prob = mode_problem(mode, c)
         if prob:
             raise RuntimeError(prob)
-    key = vkey(mode, tone, sharp)
+    key = vkey(mode, tone, sharp, lv)
     t0 = time.time()
     files = sorted([p for p in d.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXT],
                    key=lambda p: natural_key(p.name))
     out_dir = r / key / d.name
     out_dir.mkdir(parents=True, exist_ok=True)
     old = dict(vstate(d.name, key).get("pages") or {})
-    fp = cfg_fp(c, mode, tone, sharp)
+    fp = cfg_fp(c, mode, tone, sharp, lv)
     engine_mode = mode in ENGINE_MODES
     new: dict = {}
     todo_engine: list = []
@@ -868,7 +907,7 @@ def process_chapter(src_dir, on_progress=None, log=None, cancelled=lambda: False
             res["skipped"] += 1
             new[p.name] = e
             continue
-        e["hash"] = page_hash(p, c, mode, tone, sharp)
+        e["hash"] = page_hash(p, c, mode, tone, sharp, lv)
         o = old.get(p.name)
         if o and o.get("hash") == e["hash"] and o.get("up") and dest.is_file():
             e.update(up=True, out_w=o.get("out_w"), out_h=o.get("out_h"))
@@ -895,7 +934,7 @@ def process_chapter(src_dir, on_progress=None, log=None, cancelled=lambda: False
             sc = float(e.get("scale") or 1.0)
             if mode == "fin":
                 tw, th = e["w"], e["h"]
-                im = finish_image(im, tone, sharp)
+                im = finish_image(im, tone, sharp, lv)
             elif mode == "up15":
                 tw, th = max(1, round(e["w"] * sc)), max(1, round(e["h"] * sc))
                 if im.size != (tw, th):
@@ -904,7 +943,7 @@ def process_chapter(src_dir, on_progress=None, log=None, cancelled=lambda: False
                 tw, th = max(1, round(e["w"] * sc)), max(1, round(e["h"] * sc))
                 if im.size != (tw, th):
                     im = im.resize((tw, th), Image.LANCZOS)
-                im = finish_image(im, tone, sharp)
+                im = finish_image(im, tone, sharp, lv)
             if _save_like(im, dest, c):
                 e.update(up=True, out_w=tw, out_h=th)
                 if dest.name != p.name:
