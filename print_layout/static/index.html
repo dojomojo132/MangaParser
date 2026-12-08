@@ -675,6 +675,13 @@ html.lvblur{--cblur:14px}
 .app.noright{grid-template-columns:232px 1fr;grid-template-areas:"nav top" "nav main"}
 .app.noright.sideoff{grid-template-columns:68px 1fr}
 .app.noright aside.right{display:none}
+#colStrip{display:flex;gap:6px;overflow-x:auto;padding:6px 0 8px;min-height:72px}
+#colStrip .th{position:relative;flex:0 0 auto;width:68px;height:68px;border:1px solid var(--line);border-radius:8px;background:#111}
+#colStrip .th img{width:100%;height:100%;object-fit:cover;border-radius:8px;pointer-events:none;display:block}
+#colStrip .th .x{position:absolute;top:-6px;right:-6px;width:18px;height:18px;border:0;border-radius:50%;background:#222;color:#fff;cursor:pointer;line-height:16px;padding:0}
+#colPrev{margin-top:8px;background:#111;border-radius:8px;overflow:hidden}
+#colPrev img{width:100%;height:auto;display:block}
+#colPath{word-break:break-all}
 @media (max-width:1180px){.app.noright,.app.noright.sideoff{grid-template-columns:68px 1fr;grid-template-areas:"nav top" "nav main"}}
 @media (max-width:760px){.app.noright,.app.noright.sideoff{grid-template-columns:1fr;grid-template-areas:"top" "nav" "main"}}
 #pmode button{white-space:normal;line-height:1.15;padding:6px 3px;font-size:12.5px}
@@ -778,7 +785,25 @@ html.lvblur{--cblur:14px}
   </main>
 
   <aside class="right">
-    <div class="sec" id="pmodeSec"><div class="seg" id="pmode" style="width:100%"><button data-v="pages" class="on" style="flex:1">Печать страниц</button><button data-v="proc" style="flex:1">Обработка</button><button data-v="cover" style="flex:1">Печать обложки</button><button data-v="printer" style="flex:1">Настройки принтера</button></div></div>
+    <div class="sec" id="pmodeSec"><div class="seg" id="pmode" style="width:100%"><button data-v="pages" class="on" style="flex:1">Печать страниц</button><button data-v="proc" style="flex:1">Обработка</button><button data-v="cover" style="flex:1">Печать обложки</button><button data-v="printer" style="flex:1">Настройки принтера</button><button data-v="collage" style="flex:1">Коллаж</button></div></div>
+    <div class="sec" id="colSec" style="display:none">
+      <h3>Коллаж</h3>
+      <div class="cnote" style="margin-bottom:6px">Картинки на один лист выбранной склейки. Сборка идёт во временной папке и не пишет в загрузки, пока не нажмёте «Сохранить».</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" id="colAdd" type="button">Добавить файл</button><input id="colFile" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" multiple hidden></div>
+      <div class="ohint">Можно вставить из буфера (Ctrl+V), пока открыта эта вкладка. Миниатюру перетащите на другое место, × — убрать.</div>
+      <div id="colStrip"></div>
+      <div class="row"><label>Склейка</label><select id="colBundle"></select></div>
+      <div class="row"><label>Фон</label><input id="colBg" type="color" value="#e9e6e1"></div>
+      <div class="row"><label>Угол, °</label><input id="colAngle" class="num" type="number" min="0" max="45" step="1" value="12" style="width:80px"></div>
+      <div class="row"><label>Рамка</label><input id="colBorderOn" type="checkbox" checked> <input id="colBorder" class="num" type="number" min="0" max="80" step="1" placeholder="авто" style="width:80px" title="пиксели, пусто — около 1,5% ширины"></div>
+      <div class="row"><label>Тень</label><input id="colShadow" type="checkbox" checked></div>
+      <div class="row"><label>Seed</label><input id="colSeed" class="num" type="number" step="1" placeholder="случайный" style="width:120px"></div>
+      <div class="row"><label>Порядок</label><select id="colOrder"><option value="name">как в ленте</option><option value="random">подбор</option></select></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" id="colBuild" type="button">Собрать</button><button class="btn" id="colAgain" type="button">Другая раскладка</button><button class="btn" id="colSave" type="button">Сохранить</button></div>
+      <div class="ohint" id="colMsg"></div>
+      <div id="colPrev"></div>
+      <div class="ohint" id="colPath"></div>
+    </div>
     <div class="sec" id="cvSec" style="display:none">
       <h3>Печать обложки</h3>
       <div class="cnote" id="cvLead" style="margin-bottom:6px">задняя | корешок | лицевая · свои настройки у каждой главы</div>
@@ -1188,7 +1213,7 @@ let NAV=navParse(), NAVH=[], openF={}, projPicked=new Set(), BIDS=new Set(), pic
 async function loadList(){
   D=await api('/api/chapters');BIDS=new Set(D.tree.flatMap(p=>p.bundles.map(b=>b.id)));
   fillPrinters(D.printers||[]);
-  renderTree()}
+  renderTree();if(typeof colBundles==='function')colBundles()}
 function selPrinter(){const s=$("printer");return s?s.value:"";}
 function fillPrinters(list){const sel=$('printer');if(!sel)return;const cur=sel.value;
   sel.innerHTML=(list||[]).map(p=>`<option value="${esc(p.id)}" ${p.available?'':'disabled'}>${esc(p.label)}${p.default?' ★ по умолчанию':''}${p.available?'':' — недоступен'}</option>`).join('')||'<option value="" disabled>Нет принтеров</option>';
@@ -3340,12 +3365,13 @@ alLoad();
 var PMODE=localStorage.getItem('mp_pmode')||'pages',CV=null,CVSLOT=null;
 function pmApply(){document.querySelectorAll('#pmode button').forEach(b=>b.classList.toggle('on',b.dataset.v===PMODE));
   /* t303: вкладки справа: страницы / обложка / принтер; кнопки печати страниц - только на «Печати страниц» */
-  const TABS={pages:['sumSec','layoutSec','bcSec','advSec','printboxPg'],proc:['upSec'],cover:['cvSec'],printer:['prSec','calibSec']};
+  const TABS={pages:['sumSec','layoutSec','bcSec','advSec','printboxPg'],proc:['upSec'],cover:['cvSec'],printer:['prSec','calibSec'],collage:['colSec']};
   if(!TABS[PMODE])PMODE='pages';
   const all=[].concat(...Object.values(TABS));
   all.forEach(id=>{const e=$(id);if(e)e.style.display=TABS[PMODE].includes(id)?'':'none'});
   if(PMODE==='printer'){if($('calibDet')&&!$('calibDet').open)$('calibDet').open=true;reloadPrinters();loadPS()}
-  if(PMODE==='cover')cvLoad();else if(typeof render==='function'&&cur)render()}
+  if(PMODE==='cover')cvLoad();else if(PMODE==='collage'){if(typeof colBundles==='function')colBundles()}else if(typeof render==='function'&&cur)render();
+  if(typeof rightSync==='function')rightSync()}
 document.querySelectorAll('#pmode button').forEach(b=>b.onclick=()=>{PMODE=b.dataset.v;localStorage.setItem('mp_pmode',PMODE);pmApply()});
 if($('prnReload'))$('prnReload').onclick=()=>reloadPrinters();
 function cvOpts(sel,val,kind){const n=CV.total_pages,o=[];
@@ -3587,7 +3613,45 @@ loadPipe();
 {const _oc4=openChapter;openChapter=async function(){const x=await _oc4.apply(this,arguments);if(!(UP&&UP.job))upSync();loadPipe().then(()=>{if(C&&C.pagesView)bindPipePage()});return x}}
 pmApply();
 /* t303: правая панель печати - только в главе и в склейке (где есть листы); на главной/тайтле/томе скрыта */
-function rightSync(){const a=document.querySelector('.app');if(a)a.classList.toggle('noright',!cur)}
+function rightSync(){const a=document.querySelector('.app');if(a)a.classList.toggle('noright',!cur&&PMODE!=='collage')}
+var COL=[], colSeq=0, colDrag=null, colToken=null;
+function colBundles(){const s=$('colBundle');if(!s)return;const keep=s.value;const opts=[];
+  (D&&D.tree||[]).forEach(p=>{(p.bundles||[]).forEach(b=>opts.push('<option value="'+esc(b.id)+'">'+esc((b.code?b.code+' · ':'')+(b.title||b.id))+'</option>'))});
+  s.innerHTML=opts.join('')||'<option value="">Нет склеек</option>';
+  if(keep&&[...s.options].some(o=>o.value===keep))s.value=keep;else if(cur&&BIDS&&BIDS.has(cur))s.value=cur}
+function colRender(){const box=$('colStrip');if(!box)return;
+  box.innerHTML=COL.map((it,i)=>'<div class="th" draggable="true" data-i="'+i+'"><img alt="" src="'+it.url+'"><button type="button" class="x" data-x="'+i+'" title="Убрать">×</button></div>').join('');
+  box.querySelectorAll('.th').forEach(el=>{el.ondragstart=e=>{colDrag=+el.dataset.i;e.dataTransfer.setData('text/plain',el.dataset.i);e.dataTransfer.effectAllowed='move'};
+    el.ondragover=e=>{e.preventDefault()};
+    el.ondrop=e=>{e.preventDefault();const from=colDrag,to=+el.dataset.i;if(from==null||isNaN(from)||from===to)return;const m=COL.splice(from,1)[0];COL.splice(to,0,m);colDrag=null;colToken=null;colRender()}});
+  box.querySelectorAll('[data-x]').forEach(b=>b.onclick=e=>{e.stopPropagation();COL.splice(+b.dataset.x,1);colToken=null;colRender()})}
+function colAddFiles(files){const list=[...files].filter(f=>f&&((f.type||'').indexOf('image/')===0||/\.(png|jpe?g|webp)$/i.test(f.name||'')));
+  if(!list.length){toast('Нужна картинка png, jpg или webp',true);return}
+  if(COL.length+list.length>14){toast('Не больше 14 картинок',true);return}
+  let left=list.length;list.forEach(f=>{const r=new FileReader();r.onload=()=>{COL.push({id:++colSeq,name:f.name||'image.png',url:r.result});if(--left===0){colToken=null;colRender()}};r.readAsDataURL(f)})}
+function colPayload(){const borderOn=$('colBorderOn').checked, bv=$('colBorder').value.trim(), sv=$('colSeed').value.trim();
+  return {bundle:$('colBundle').value,images:COL.map(it=>({name:it.name,data:it.url})),bg:$('colBg').value,angle:+$('colAngle').value,
+    border_on:borderOn,border:bv===''?null:+bv,shadow:$('colShadow').checked,seed:sv===''?null:+sv,order:$('colOrder').value}}
+async function colBuild(newSeed){try{if(!COL.length)throw new Error('Добавьте картинки');if(!$('colBundle').value)throw new Error('Выберите склейку');
+  if(newSeed)$('colSeed').value=String(Math.floor(Math.random()*1e9)+1);
+  $('colMsg').textContent='Собираю…';const r=await api('/api/collage',Object.assign({op:'preview'},colPayload()));
+  colToken=r.token;$('colSeed').value=String(r.seed);
+  $('colPrev').innerHTML='<img alt="Лист коллажа" src="data:image/jpeg;base64,'+r.preview_b64+'">';
+  $('colPath').textContent='';
+  $('colMsg').textContent='Лист '+r.width+'×'+r.height+' @ '+r.dpi+' dpi'+(r.grid&&r.grid.length?' · сетка '+r.grid.join('+'):'')+(r.chapter?' · последняя глава: '+r.chapter:'');
+}catch(e){$('colMsg').textContent=e.message;toast(e.message,true)}}
+async function colSave(){try{if(!colToken)throw new Error('Сначала соберите коллаж');$('colMsg').textContent='Сохраняю…';
+  const r=await api('/api/collage',{op:'save',token:colToken});$('colPath').textContent=r.path;$('colMsg').textContent='Сохранено: '+r.path;toast('Лист записан: '+r.name);
+}catch(e){$('colMsg').textContent=e.message;toast(e.message,true)}}
+document.addEventListener('paste',e=>{if(PMODE!=='collage'||!e.clipboardData)return;
+  const items=[...e.clipboardData.items].filter(x=>x.type&&x.type.indexOf('image/')===0);if(!items.length)return;
+  e.preventDefault();colAddFiles(items.map(it=>it.getAsFile()).filter(Boolean))});
+if($('colAdd'))$('colAdd').onclick=()=>$('colFile').click();
+if($('colFile'))$('colFile').onchange=()=>{colAddFiles($('colFile').files);$('colFile').value=''};
+if($('colBuild'))$('colBuild').onclick=()=>colBuild(false);
+if($('colAgain'))$('colAgain').onclick=()=>colBuild(true);
+if($('colSave'))$('colSave').onclick=()=>colSave();
+['colBg','colAngle','colBorder','colBorderOn','colShadow','colSeed','colOrder','colBundle'].forEach(id=>{const e=$(id);if(e)e.addEventListener('change',()=>{colToken=null})});
 {const _r5=render;render=function(){const x=_r5.apply(this,arguments);rightSync();return x}}
 {const _c5=clearChapterView;clearChapterView=function(){const x=_c5.apply(this,arguments);rightSync();return x}}
 {const _o5=openChapter;openChapter=async function(){rightSync();const x=await _o5.apply(this,arguments);rightSync();return x}}
