@@ -5709,13 +5709,15 @@ def collage_save(body: dict) -> dict:
     ext = dest.suffix.lower()
     try:
         if ext in (".jpg", ".jpeg"):
-            rgb.save(part, quality=95, dpi=dpi)
+            fmt = "JPEG"
         elif ext == ".webp":
-            rgb.save(part, quality=95)
+            fmt = "WEBP"
         elif ext == ".avif":
-            rgb.save(part, quality=95)
+            fmt = "AVIF"
         else:
-            rgb.save(part, dpi=dpi)
+            fmt = Image.registered_extensions().get(ext, "PNG")
+        kw = {"quality": 95} if fmt in ("JPEG", "WEBP", "AVIF") else {}
+        rgb.save(part, format=fmt, dpi=dpi, **kw)
     except Exception as e:
         part.unlink(missing_ok=True)
         raise ValueError("не удалось записать %s: %s" % (dest.name, e))

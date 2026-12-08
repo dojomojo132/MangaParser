@@ -197,5 +197,43 @@ class CodeVerTest(unittest.TestCase):
         self.assertIn("layout.py", CODE_VER_FILES)
 
 
+class SaveFormatTest(unittest.TestCase):
+    """«Сохранить»: временный файл *.part, формат задаётся явно по расширению страницы."""
+
+    def _save(self, ext):
+        from unittest import mock
+        from print_layout import server
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ch = root / "in" / "ch1"
+            _touch(ch / ("001" + ext))
+            job = root / "job.png"
+            Image.new("RGB", (40, 60), (200, 30, 30)).save(job)
+            token = "t-" + ext.strip(".")
+            with server._COLLAGE_LOCK:
+                server._COLLAGE_JOBS[token] = {"path": str(job), "bundle": "b1", "dpi": 300}
+            try:
+                lib = {"bundles": {"b1": {"chapters": ["ch1"]}}}
+                with mock.patch.object(server.library, "load", return_value=lib), \
+                        mock.patch.dict(server.CFG, {"out": str(root / "out"), "input": str(root / "in")}):
+                    res = server.collage_save({"token": token})
+            finally:
+                with server._COLLAGE_LOCK:
+                    server._COLLAGE_JOBS.pop(token, None)
+            dest = Path(res["path"])
+            self.assertEqual(dest.name, "002" + ext)
+            self.assertTrue(dest.is_file())
+            self.assertFalse(dest.with_name(dest.name + ".part").exists())
+            with Image.open(dest) as im:
+                return im.format
+
+    def test_jpg(self):
+        self.assertEqual(self._save(".jpg"), "JPEG")
+
+    def test_webp(self):
+        self.assertEqual(self._save(".webp"), "WEBP")
+
+    def test_png(self):
+        self.assertEqual(self._save(".png"), "PNG")
 if __name__ == "__main__":
     unittest.main()
