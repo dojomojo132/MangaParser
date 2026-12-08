@@ -5498,6 +5498,234 @@ def pipeline_api(body: dict | None = None) -> dict:
     raise ValueError(f"неизвестный op: {op}")
 
 
+# ---------- вкладка «Коллаж»: сборка во временной папке, запись только по «Сохранить» ----------
+_COLLAGE_LOCK = threading.Lock()
+_COLLAGE_JOBS: dict = {}
+
+
+def _collage_flag(v, default):
+    if v is None or v == "":
+        return default
+    if isinstance(v, bool):
+        return v
+    s = str(v).strip().lower()
+    if s in ("1", "on", "true", "yes", "да", "вкл"):
+        return True
+    if s in ("0", "off", "false", "no", "нет", "выкл"):
+        return False
+    raise ValueError("нужно включено или выключено")
+
+
+def _collage_page_box(bundle_id: str):
+    """Размер листа из normalize.page_px самой свежей сборки склейки, dpi оттуда (иначе 300)."""
+    lib = library.load(CFG["out"])
+    rec = (lib.get("bundles") or {}).get(bundle_id)
+    if not rec:
+        raise ValueError("нет склейки: %s" % bundle_id)
+    cands = [Path(CFG["out"]) / bundle_id / "manifest.json"]
+    cache = Path(CFG["out"]) / "_cache" / bundle_id
+    if cache.is_dir():
+        cands.extend(cache.glob("*/*/manifest.json"))
+    best = None
+    for p in cands:
+        if not p.is_file():
+            continue
+        norm = (_read_json(p) or {}).get("normalize") or {}
+        pp = norm.get("page_px")
+        if not (isinstance(pp, (list, tuple)) and len(pp) >= 2):
+            continue
+        try:
+            w, h = int(pp[0]), int(pp[1])
+        except (TypeError, ValueError):
+            continue
+        if w < 50 or h < 50:
+            continue
+        mt = p.stat().st_mtime
+        if best is None or mt > best[0]:
+            try:
+                dpi = int(norm.get("dpi") or 300)
+            except (TypeError, ValueError):
+                dpi = 300
+            best = (mt, w, h, dpi if dpi > 0 else 300, rec)
+    if not best:
+        raise ValueError(
+            "у склейки нет размера страницы: в manifest.json нет normalize.page_px. Сначала соберите раскладку.")
+    return best[1], best[2], best[3], best[4]
+
+
+def _collage_decode_images(images):
+    import base64
+    import io
+    import os
+    from PIL import Image
+    from . import collage
+    if not isinstance(images, list) or not images:
+        raise ValueError("добавьте хотя бы одну картинку")
+    if len(images) > 14:
+        raise ValueError("не больше 14 картинок")
+    out = []
+    for i, item in enumerate(images, start=1):
+        if isinstance(item, str):
+            raw, name = item, ""
+        elif isinstance(item, dict):
+            raw = item.get("data") or item.get("data_b64") or ""
+            name = str(item.get("name") or "")
+        else:
+            raise ValueError("картинка %d не читается" % i)
+        raw = str(raw).strip()
+        if "," in raw and raw.lower().startswith("data:"):
+            raw = raw.split(",", 1)[1]
+        try:
+            data = base64.b64decode(raw)
+        except Exception:
+            raise ValueError("картинка %d не читается" % i)
+        if not data or len(data) > 12 * 1024 * 1024:
+            raise ValueError("картинка %d пустая или больше 12 МБ" % i)
+        try:
+            im = Image.open(io.BytesIO(data))
+            im.load()
+        except Exception:
+            raise ValueError("картинка %d не открывается" % i)
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in collage.EXTS:
+            ext = ".jpg" if im.format == "JPEG" else ".webp" if im.format == "WEBP" else ".png"
+        out.append((im, ext))
+    return out
+
+
+def _collage_drop_old(keep=6):
+    import shutil
+    while len(_COLLAGE_JOBS) > keep:
+        old = next(iter(_COLLAGE_JOBS))
+        dropped = _COLLAGE_JOBS.pop(old)
+        shutil.rmtree(dropped.get("work") or "", ignore_errors=True)
+
+
+def collage_preview(body: dict) -> dict:
+    """Собрать лист во временной папке. В downloads ничего не пишется."""
+    import base64
+    import io
+    import os
+    import random
+    import shutil
+    import tempfile
+    from PIL import Image
+    from . import collage
+    bid = str(body.get("bundle") or "").strip()
+    if not bid:
+        raise ValueError("выберите склейку")
+    w, h, dpi, rec = _collage_page_box(bid)
+    decoded = _collage_decode_images(body.get("images"))
+    try:
+        seed = int(body["seed"]) if body.get("seed") not in (None, "") else random.randrange(1, 10 ** 9)
+    except (TypeError, ValueError):
+        raise ValueError("seed — целое число")
+    order = body.get("order") or "random"
+    if order not in ("random", "name"):
+        raise ValueError("порядок: как в ленте или подбор")
+    try:
+        angle = float(body["angle"]) if body.get("angle") not in (None, "") else 12.0
+    except (TypeError, ValueError):
+        raise ValueError("угол — число градусов")
+    shadow = _collage_flag(body.get("shadow"), True)
+    border_on = _collage_flag(body.get("border_on"), True)
+    if not border_on:
+        border = 0.0
+    elif body.get("border") in (None, ""):
+        border = None
+    else:
+        try:
+            border = float(body["border"])
+        except (TypeError, ValueError):
+            raise ValueError("рамка — число пикселей")
+        if border < 0:
+            raise ValueError("рамка не может быть отрицательной")
+    bg = collage.color_rgb(body.get("bg") or "#e9e6e1")
+    work = tempfile.mkdtemp(prefix="mp_collage_")
+    try:
+        paths = []
+        for i, (im, ext) in enumerate(decoded, start=1):
+            fp = os.path.join(work, "%03d%s" % (i, ext))
+            if ext in (".jpg", ".jpeg"):
+                im.convert("RGB").save(fp, quality=95)
+            elif ext == ".webp":
+                im.save(fp, quality=95)
+            else:
+                im.save(fp)
+            paths.append(fp)
+        image, meta = collage.run_collage(paths, w, h, seed, border, angle, order, bg, shadow)
+        full = os.path.join(work, "sheet.png")
+        image.save(full, dpi=(dpi, dpi))
+        tw = 480
+        thumb = image
+        if image.width > tw:
+            thumb = image.resize((tw, max(1, round(image.height * tw / image.width))), Image.LANCZOS)
+        buf = io.BytesIO()
+        thumb.convert("RGB").save(buf, format="JPEG", quality=80)
+        token = uuid.uuid4().hex
+        chapters = list(rec.get("chapters") or [])
+        chapter = chapters[-1] if chapters else ""
+        with _COLLAGE_LOCK:
+            _COLLAGE_JOBS[token] = {"path": full, "work": work, "bundle": bid, "dpi": dpi,
+                                    "seed": seed, "chapter": chapter, "counts": list(meta["counts"])}
+            _collage_drop_old()
+        return {"ok": True, "token": token, "seed": seed, "width": image.width, "height": image.height,
+                "dpi": dpi, "grid": list(meta["counts"]),
+                "preview_b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                "chapter": chapter}
+    except Exception:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+
+
+def collage_save(body: dict) -> dict:
+    """Записать уже собранный лист следующим номером в последнюю главу склейки."""
+    import os
+    from PIL import Image
+    from . import collage
+    token = str(body.get("token") or "")
+    with _COLLAGE_LOCK:
+        job = _COLLAGE_JOBS.get(token)
+    if not job or not os.path.isfile(job.get("path") or ""):
+        raise ValueError("сначала соберите коллаж")
+    lib = library.load(CFG["out"])
+    rec = (lib.get("bundles") or {}).get(job["bundle"])
+    if not rec:
+        raise ValueError("склейка уже не найдена")
+    chapters = list(rec.get("chapters") or [])
+    if not chapters:
+        raise ValueError("у склейки нет глав")
+    folder = library.bundle_chapter_dir(lib, CFG["input"], chapters[-1])
+    if not folder.is_dir():
+        raise ValueError("нет папки последней главы: %s" % chapters[-1])
+    dest = collage.next_free_page(folder)
+    if dest.exists():
+        raise ValueError("файл уже есть, не перезаписываю: %s" % dest)
+    im = Image.open(job["path"])
+    im.load()
+    rgb = im.convert("RGB")
+    part = dest.with_name(dest.name + ".part")
+    dpi = (int(job["dpi"]), int(job["dpi"]))
+    ext = dest.suffix.lower()
+    try:
+        if ext in (".jpg", ".jpeg"):
+            rgb.save(part, quality=95, dpi=dpi)
+        elif ext == ".webp":
+            rgb.save(part, quality=95)
+        elif ext == ".avif":
+            rgb.save(part, quality=95)
+        else:
+            rgb.save(part, dpi=dpi)
+    except Exception as e:
+        part.unlink(missing_ok=True)
+        raise ValueError("не удалось записать %s: %s" % (dest.name, e))
+    if dest.exists():
+        part.unlink(missing_ok=True)
+        raise ValueError("файл уже есть, не перезаписываю: %s" % dest)
+    os.replace(part, dest)
+    return {"ok": True, "path": str(dest), "name": dest.name, "chapter": folder.name}
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("[http]", fmt % args, flush=True)
@@ -5782,6 +6010,16 @@ class H(BaseHTTPRequestHandler):
                         return self._json({"ok": True, **align_set(nm, body)})
                     return self._json({"ok": True, **align_info(nm)})
                 except (ValueError, KeyError) as e:
+                    return self._json({"ok": False, "error": str(e), "message": str(e)}, 400)
+            if path == "/api/collage":
+                try:
+                    op = body.get("op") or "preview"
+                    if op == "save":
+                        return self._json(collage_save(body))
+                    if op not in ("preview", "build"):
+                        raise ValueError("op: preview или save")
+                    return self._json(collage_preview(body))
+                except (ValueError, KeyError, OSError, argparse.ArgumentTypeError) as e:
                     return self._json({"ok": False, "error": str(e), "message": str(e)}, 400)
             if path == "/api/cover":
                 try:
