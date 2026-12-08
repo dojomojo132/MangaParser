@@ -288,8 +288,16 @@ def tone_lut(tone: str) -> list[int]:
     return lut
 
 
-def apply_finish(im: Image.Image, tone: str = "soft", sharp: str = "soft") -> Image.Image:
-    g = to_L(im).point(tone_lut(tone))
+def finish_levels_on(levels) -> bool:
+    """Нет поля или both — уровни и резкость. sharp — только резкость, те же параметры маски."""
+    s = str(levels or "").strip().lower()
+    return s not in ("sharp", "sharp_only", "only_sharp")
+
+
+def apply_finish(im: Image.Image, tone: str = "soft", sharp: str = "soft", levels: str = "both") -> Image.Image:
+    g = to_L(im)
+    if finish_levels_on(levels):
+        g = g.point(tone_lut(tone))
     s = SHARPS.get(sharp, SHARPS["soft"])
     if s:
         g = g.filter(ImageFilter.UnsharpMask(radius=s["radius"], percent=s["percent"], threshold=s["threshold"]))
@@ -982,11 +990,17 @@ def finish_after_upscale(
     if step_on(preset, "curve_b") and resume_at != "finish":
         bp = step_params(preset, "curve_b")
         b_hash = step_hash("curve_b", bp, cur_hash)
-        t0 = time.perf_counter()
-        cur_im = apply_curve_b(cur_im, T=float(bp.get("T", 50)), k=float(bp.get("k", 0.6)), p=float(bp.get("p", 2)))
-        rec.setdefault("timings", {})["curve_b_s"] = time.perf_counter() - t0
-        rec.setdefault("cache", {})["curve_b"] = "computed"
-        cache.write_blob("curve_b", b_hash, cur_im, overwrite=redo_tail)
+        blob = cache.blob_path("curve_b", b_hash)
+        if (not redo_tail) and blob.is_file():
+            cur_im = Image.open(blob)
+            cur_im.load()
+            rec.setdefault("cache", {})["curve_b"] = "hit"
+        else:
+            t0 = time.perf_counter()
+            cur_im = apply_curve_b(cur_im, T=float(bp.get("T", 50)), k=float(bp.get("k", 0.6)), p=float(bp.get("p", 2)))
+            rec.setdefault("timings", {})["curve_b_s"] = time.perf_counter() - t0
+            rec.setdefault("cache", {})["curve_b"] = "computed"
+            cache.write_blob("curve_b", b_hash, cur_im, overwrite=redo_tail)
         sh["curve_b"] = b_hash
         cur_hash = b_hash
     elif not step_on(preset, "curve_b"):
@@ -995,7 +1009,8 @@ def finish_after_upscale(
         fp = step_params(preset, "finish")
         f_hash = step_hash("finish", fp, cur_hash)
         t0 = time.perf_counter()
-        cur_im = apply_finish(cur_im, tone=fp.get("tone") or "soft", sharp=fp.get("sharp") or "soft")
+        cur_im = apply_finish(cur_im, tone=fp.get("tone") or "soft", sharp=fp.get("sharp") or "soft",
+                              levels=fp.get("levels", "both"))
         rec.setdefault("timings", {})["finish_s"] = time.perf_counter() - t0
         cur_hash = f_hash
         sh["finish"] = f_hash
@@ -2766,8 +2781,16 @@ STEP_CATALOG: dict[str, dict] = {
     },
     "finish": {
         "label": "Старая доводка",
-        "hint": "Уровни (чёрная/белая точка, гамма) и нерезкая маска — как в старых режимах панели. В «Samsung лазер» выключена.",
+        "hint": "Уровни (чёрная/белая точка, гамма) и нерезкая маска — как в старых режимах панели. "
+                "«Только резкость» — та же маска без подтяжки чёрного. Нет поля levels — как «уровни + резкость». "
+                "В «Samsung лазер» шаг выключен.",
         "params": [
+            {"key": "levels", "type": "enum", "label": "Доводка", "default": "both",
+             "hint": "Уровни + резкость — как раньше. Только резкость — без чёрной/белой точки и гаммы.",
+             "options": [
+                 {"value": "both", "label": "Доводка: уровни + резкость"},
+                 {"value": "sharp", "label": "Доводка: только резкость"},
+             ]},
             {"key": "tone", "type": "enum", "label": "Тон", "default": "soft",
              "options": [{"value": "soft", "label": "мягко"}, {"value": "mid", "label": "средне"}, {"value": "strong", "label": "сильно"}]},
             {"key": "sharp", "type": "enum", "label": "Резкость", "default": "soft",
