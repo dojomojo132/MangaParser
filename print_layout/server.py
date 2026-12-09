@@ -436,6 +436,17 @@ def schedule_library_sync(rev: str | None = None) -> None:
         t.start()
 
 
+def _touch_library_index() -> None:
+    """Сводка на локальном диске устарела. Пересборка здесь, чтобы следующий список уже был новым."""
+    try:
+        from . import library_index
+        library_index.mark_dirty()
+        if not library_index.refresh_if_needed():
+            library_index.kick()
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+
+
 def chapters_payload() -> dict:
     """Дерево библиотеки за один обход папок: сводки глав общие для дерева и склеек."""
     from .fscache import batch
@@ -5780,7 +5791,23 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/printers":
                 return self._json({"ok": True, "printers": printers()})
             if path == "/api/chapters":
-                return self._json(chapters_payload())
+                from . import library_index
+                library_index.ensure_loop()
+                return self._json(library_index.serve(schedule=True))
+            if path == "/api/library/title":
+                from . import library_index
+                pid = (parse_qs(urlparse(self.path).query).get("id") or [""])[0]
+                try:
+                    return self._json(library_index.title_detail(pid))
+                except KeyError as e:
+                    return self._json({"ok": False, "error": str(e) or "нет проекта"}, 404)
+            if path.startswith("/lcache/poster/") and path.endswith(".jpg"):
+                from . import library_index
+                pid = path[len("/lcache/poster/"):-4]
+                thumb = library_index.poster_file(pid, Path(CFG["out"]))
+                if thumb and thumb.is_file():
+                    return self._send_thumb(thumb)
+                return self._json({}, 404)
             if path.startswith("/api/chapter/"):
                 return self._json(chapter_info(find_item(path.rsplit("/", 1)[-1]), full=True))
             if path == "/api/parse":
@@ -5812,9 +5839,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"requests": requests_payload(),
                                    "webhook_configured": bool(site_requests.load_config().get("bot_webhook_url"))})
             if path == "/api/library/rev":
-                rev = library.cheap_rev(CFG["input"], CFG["out"])
-                schedule_library_sync(rev)
-                return self._json({"rev": rev})
+                from . import library_index
+                library_index.ensure_loop()
+                return self._json({"rev": library_index.rev_token()})
             if path == "/api/trash":
                 return self._json({"ok": True, "items": trash.list_trash(CFG["out"]), "root": str(trash.trash_root(CFG["out"]))})
             if path == "/api/print/settings":
@@ -6267,27 +6294,39 @@ class H(BaseHTTPRequestHandler):
                     return self._json({"error": "сейчас в очереди: " + bl[name], "blocked": bl}, 409)
                 return self._json(trash.delete_sheets(CFG["out"], name, list(body.get("sheets") or [])))
             if path == "/api/trash/restore":
-                return self._json(trash.restore(CFG["input"], CFG["out"], str(body["id"])))
+                restored = trash.restore(CFG["input"], CFG["out"], str(body["id"]))
+                _touch_library_index()
+                return self._json(restored)
             if path == "/api/projects/merge-plan":
                 return self._json({"ok": True, **library.merge_plan(library.load(CFG["out"]), list(body.get("projects") or []),
                                                                     str(body.get("target") or ""))})
             if path == "/api/projects/merge":
                 if body.get("confirm") is not True:
                     return self._json({"error": "нужно подтверждение"}, 400)
-                return self._json(library.merge_projects(CFG["out"], list(body.get("projects") or []),
-                                                         str(body.get("target") or ""), body.get("title")))
+                merged = library.merge_projects(CFG["out"], list(body.get("projects") or []),
+                                                 str(body.get("target") or ""), body.get("title"))
+                _touch_library_index()
+                return self._json(merged)
             if path == "/api/projects/unmerge":
-                return self._json(library.unmerge_projects(CFG["out"], str(body["project"])))
+                split = library.unmerge_projects(CFG["out"], str(body["project"]))
+                _touch_library_index()
+                return self._json(split)
             if path.startswith("/api/folders/"):
-                return self._json(library.folder_op(CFG["out"], path.rsplit("/", 1)[1], body))
+                done = library.folder_op(CFG["out"], path.rsplit("/", 1)[1], body)
+                _touch_library_index()
+                return self._json(done)
             if path == "/api/library/move":
                 library.move(CFG["out"], list(body.get("chapters") or []), str(body["project"]), body.get("volume"))
+                _touch_library_index()
                 return self._json({"ok": True})
             if path == "/api/library/rename":
                 library.rename(CFG["out"], body["kind"], body["id"], body.get("title", ""), body.get("project"))
+                _touch_library_index()
                 return self._json({"ok": True})
             if path == "/api/library/volume":
-                return self._json({"ok": True, "id": library.add_volume(CFG["out"], body["project"], body["title"])})
+                vid = library.add_volume(CFG["out"], body["project"], body["title"])
+                _touch_library_index()
+                return self._json({"ok": True, "id": vid})
             if path == "/api/library/project":
                 if body.get("url"):
                     url = normalize_url(body["url"])
@@ -6304,12 +6343,17 @@ class H(BaseHTTPRequestHandler):
                         pid = str(e)
                         return self._json({"ok": False, "error": "exists", "existing": {"id": pid, "title": lib["projects"][pid]["title"]},
                                            "message": f"проект с этой ссылкой уже есть: «{lib['projects'][pid]['title']}»"}, 409)
+                    _touch_library_index()
                     return self._json({"ok": True, "id": p["id"], "title": p["title"]})
-                return self._json({"ok": True, "id": library.add_project(CFG["out"], body["title"])})
+                pid = library.add_project(CFG["out"], body["title"])
+                _touch_library_index()
+                return self._json({"ok": True, "id": pid})
             if path == "/api/project/refresh-info":
                 try:
-                    return self._json({"ok": True, **library.enrich(CFG["out"], CFG["input"], str(body["project"]),
-                                                                    log=lambda *x: None, force_poster=bool(body.get("poster")))})
+                    enriched = library.enrich(CFG["out"], CFG["input"], str(body["project"]),
+                                              log=lambda *x: None, force_poster=bool(body.get("poster")))
+                    _touch_library_index()
+                    return self._json({"ok": True, **enriched})
                 except AuthRequired as e:
                     return self._json({"ok": False, "error": "auth_required", "message": str(e), "auth": e.info()})
             if path == "/api/project/delete-plan":  # t291
@@ -6329,13 +6373,17 @@ class H(BaseHTTPRequestHandler):
                         queue().set_schedule(pid, False, None, None)
                 except Exception:  # noqa: BLE001 — расписание проекта не должно ломать удаление
                     traceback.print_exc()
+                _touch_library_index()
                 return self._json(res)
             if path == "/api/project/cover":  # t290
-                return self._json(project_cover(body))
+                covered = project_cover(body)
+                _touch_library_index()
+                return self._json(covered)
             if path == "/api/project/settings":
               try:
                 pr = library.set_project(CFG["out"], str(body["project"]), body.get("title"),
                                          body.get("url") if "url" in body else None)
+                _touch_library_index()
                 return self._json({"ok": True, "project": {k: pr.get(k) for k in ("id", "title", "url", "url_auto")}})
               except AuthRequired as e:
                 return self._json({"ok": False, "error": "auth_required", "message": str(e), "auth": e.info()})

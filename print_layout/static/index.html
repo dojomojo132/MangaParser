@@ -1210,8 +1210,13 @@ const domainOf=u=>{try{return new URL(normUrl(u)).hostname.replace(/^www\./,'')}
 
 /* ---------- дерево проектов ---------- */
 let NAV=navParse(), NAVH=[], openF={}, projPicked=new Set(), BIDS=new Set(), picked=new Set(), openProj=JSON.parse(localStorage.getItem('openProj')||'null'), notice=null, reqPoll=null, curProj=null;
+function posterSrc(p){if(!p)return '';if(p.thumb)return p.thumb;if(p.poster)return '/poster/'+encodeURIComponent(p.id)+'.jpg?v='+p.poster;return ''}
+function posterFallback(img){if(!img||img.dataset.fb)return;const full=img.getAttribute('data-full');if(!full)return;img.dataset.fb='1';img.src=full}
 async function loadList(){
   D=await api('/api/chapters');BIDS=new Set(D.tree.flatMap(p=>p.bundles.map(b=>b.id)));
+  const openId=curProj||NAV.p;
+  if(openId){try{const j=await api('/api/library/title?id='+encodeURIComponent(openId));
+    if(j&&j.project){const i=D.tree.findIndex(x=>x.id===openId);if(i>=0)D.tree[i]=Object.assign({},j.project,{_detail:true})}}catch(e){}}
   fillPrinters(D.printers||[]);
   renderTree();if(typeof colBundles==='function')colBundles()}
 function selPrinter(){const s=$("printer");return s?s.value:"";}
@@ -1255,7 +1260,7 @@ function renderTree(){
      ${prIcon(b.printed,b.id)}
      <button class="ic" data-ren="bundle" data-id="${esc(b.id)}" title="переименовать">✎</button></div>`;
   const projHtml=p=>`<div class="proj ${openProj[p.id]!==false?'open':''} ${p.id===curProj?'sel':''}" data-p="${esc(p.id)}">
-     <div class="phead" draggable="true" data-dragp="${esc(p.id)}" data-drop-p="${esc(p.id)}"><span class="caret">▸</span><input type="checkbox" class="ppick" data-p="${esc(p.id)}" ${projPicked.has(p.id)?'checked':''} title="выбрать проект: объединить или перенести в папку">${gpick(visCh([...p.volumes.flatMap(v=>v.chapters),...p.chapters]),'отметить/снять все главы проекта')}${p.poster?`<img class="pposter" src="/poster/${encodeURIComponent(p.id)}.jpg?v=${p.poster}" alt="" loading="lazy">`:''}<b title="${esc(p.title)}${p.meta&&p.meta.author?' · '+esc(p.meta.author):''}">${esc(p.title)}</b>
+     <div class="phead" draggable="true" data-dragp="${esc(p.id)}" data-drop-p="${esc(p.id)}"><span class="caret">▸</span><input type="checkbox" class="ppick" data-p="${esc(p.id)}" ${projPicked.has(p.id)?'checked':''} title="выбрать проект: объединить или перенести в папку">${gpick(visCh([...p.volumes.flatMap(v=>v.chapters),...p.chapters]),'отметить/снять все главы проекта')}${posterSrc(p)?`<img class="pposter" src="${esc(posterSrc(p))}" data-full="${p.poster?'/poster/'+encodeURIComponent(p.id)+'.jpg?v='+p.poster:''}" alt="" loading="lazy" onerror="posterFallback(this)">`:''}<b title="${esc(p.title)}${p.meta&&p.meta.author?' · '+esc(p.meta.author):''}">${esc(p.title)}</b>
        <small>${p.count} гл.</small>${autoPill(p)}
        <button class="ic" data-upd="${esc(p.id)}" title="${p.url?'Обновить: докачать новые главы и собрать склейки томов (сначала план)':'Обновить — сначала задайте ссылку на тайтл в настройках'}">⟳</button>
        <button class="ic" data-tofold="${esc(p.id)}" title="перенести в папку…">📁</button>
@@ -1296,7 +1301,7 @@ function renderTree(){
   const numOf=c=>c.number!=null&&String(c.number)!==''?parseFloat(String(c.number).replace(',','.')):NaN;
   const rng=list=>{const ns=list.map(numOf).filter(x=>!isNaN(x));if(!ns.length)return pl(list.length,'гл.','гл.','гл.');const lo=Math.min(...ns),hi=Math.max(...ns);return (lo===hi?`${lo}`:`${lo}–${hi}`)+' гл.'};
   const thOf=list=>{for(const c of list)if(c.thumb)return c.thumb;return ''};
-  const cov=(img,extra='')=>`<div class="cov ${extra}">${img?`<img src="${esc(img)}" alt="" loading="lazy" draggable="false">`:'<span class="nocov">📖</span>'}`;
+  const cov=(img,extra='',full='')=>`<div class="cov ${extra}">${img?`<img src="${esc(img)}" data-full="${esc(full)}" alt="" loading="lazy" draggable="false" onerror="posterFallback(this)">`:'<span class="nocov">📖</span>'}`;
   const allCh=p=>[...p.volumes.flatMap(v=>v.chapters),...p.chapters];
   const aggP=p=>{const c=allCh(p);return c.length?agg(c):agg(p.bundles)};
   const tabs=(labels)=>`<div class="ptabs">${[['all',labels[0]],['printed',labels[1]],['unprinted',labels[2]]].map(([k,t])=>`<button class="${PF===k?'on':''}" data-pf="${k}">${t}</button>`).join('')}</div>`;
@@ -1325,9 +1330,9 @@ function renderTree(){
     const pjV=pj.filter(p=>fok(aggP(p)));
     const fTiles=fk.map(f=>`<div class="tile ftile" data-open-f="${esc(f.id)}" draggable="true" data-dragf="${esc(f.id)}" data-drop-f="${esc(f.id)}"><div class="cov fcov"><span class="fbig">📁</span><span class="fact"><button class="ic" data-fadd="${esc(f.id)}" title="вложенная папка">＋</button><button class="ic" data-fren="${esc(f.id)}" title="переименовать папку">✎</button><button class="ic" data-fdel="${esc(f.id)}" title="удалить папку (проекты останутся)">🗑</button></span></div><div class="tcap"><div class="tl"><b title="${esc(f.title)}">${esc(f.title)}</b><small>${pl(cnt(f.id),'тайтл','тайтла','тайтлов')}</small></div></div></div>`).join('');
     const pTiles=pjV.map(p=>{const a=aggP(p),n=p.count,sub=(p.volumes.length?p.volumes.length+' т. · ':'')+pl(n,'гл.','гл.','гл.');
-      const img=(p.poster?`/poster/${encodeURIComponent(p.id)}.jpg?v=${p.poster}`:thOf(allCh(p)));
+      const img=(posterSrc(p)||thOf(allCh(p)));
       const cols=p.bundles.filter(b=>(b.collection||p.collection)&&fok(cs(b))).map(b=>`<div class="tile btile" data-tb="${esc(b.id)}">${cov(b.thumb||thOf(allCh(p)))}</div><div class="tcap"><div class="tl"><b>${esc((b.code?b.code+' · ':'')+(b.title||b.id))}</b><small>склейка${b.built?' · собрана':''}</small></div>${stIc(cs(b),'склейка')}</div></div>`).join('');
-      return `<div class="tile ptile ${projPicked.has(p.id)?'picked':''}" data-open-p="${esc(p.id)}" draggable="true" data-dragp="${esc(p.id)}" data-drop-p="${esc(p.id)}">${cov(img)}<input type="checkbox" class="ppick" data-p="${esc(p.id)}" ${projPicked.has(p.id)?'checked':''} title="выбрать проект: объединить или перенести в папку"><button class="pmore" data-pmore="${esc(p.id)}" title="Действия: настройки, в папку, удалить">⋯</button></div><div class="tcap"><div class="tl"><b title="${esc(p.title)}">${esc(p.title)}</b><small>${esc(sub)}</small></div>${stIc(a,'тайтл')}</div></div>`+cols}).join('');
+      return `<div class="tile ptile ${projPicked.has(p.id)?'picked':''}" data-open-p="${esc(p.id)}" draggable="true" data-dragp="${esc(p.id)}" data-drop-p="${esc(p.id)}">${cov(img,'',p.poster?'/poster/'+encodeURIComponent(p.id)+'.jpg?v='+p.poster:'')}<input type="checkbox" class="ppick" data-p="${esc(p.id)}" ${projPicked.has(p.id)?'checked':''} title="выбрать проект: объединить или перенести в папку"><button class="pmore" data-pmore="${esc(p.id)}" title="Действия: настройки, в папку, удалить">⋯</button></div><div class="tcap"><div class="tl"><b title="${esc(p.title)}">${esc(p.title)}</b><small>${esc(sub)}</small></div>${stIc(a,'тайтл')}</div></div>`+cols}).join('');
     html=(NAV.f?crumbsHtml(FS,null):'')+`<div class="ptools">${tabs(['Все','Напечатанные','Ненапечатанные'])}<button class="pnewf" data-newfold="1" title="${NAV.f?'Создать вложенную папку':'Создать папку для проектов (проекты можно перетаскивать на папку)'}">＋ Создать папку</button><span class="psp"></span><span class="meta">${pl(pj.length,'тайтл','тайтла','тайтлов')}${fk.length?', '+pl(fk.length,'папка','папки','папок'):''}</span></div>`+
       ((fTiles||pTiles)?`<div class="tgrid">${fTiles}${pTiles}</div>`:`<div class="pempty big">${PF==='all'?'Здесь пока пусто. «＋ Новый проект» в меню слева — добавить тайтл по ссылке.':'По этому фильтру ничего нет.'}</div>`);
     if(!NAV.f&&!D.tree.length)html='<div class="pempty big">Библиотека пуста. «＋ Новый проект» в меню слева — добавить тайтл по ссылке.</div>';
@@ -1636,7 +1641,7 @@ function showNotice(){
     const p=(D.tree||[]).find(x=>x.id===notice.pid);if(!p){notice=null;return showNotice()}
     const m=p.meta?{...p.meta,site:p.site}:null,vols=p.volumes.filter(v=>v.chapters.length).length;
     n.className='notice on plan';
-    n.innerHTML=`<div class="nbody"><div class="pcard"><div class="pc-poster">${p.poster?`<img src="/poster/${encodeURIComponent(p.id)}.jpg?v=${p.poster}" alt="">`:'нет обложки'}</div>
+    n.innerHTML=`<div class="nbody"><div class="pcard"><div class="pc-poster">${posterSrc(p)?`<img src="${esc(posterSrc(p))}" alt="" loading="lazy" onerror="posterFallback(this)" data-full="${p.poster?'/poster/'+encodeURIComponent(p.id)+'.jpg?v='+p.poster:''}">`:'нет обложки'}</div>
       <div style="flex:1;min-width:0"><h2>${esc(p.title)}</h2><div class="pc-url">${p.url?`<a href="${esc(p.url)}" target="_blank">${esc(p.url)} ↗</a>`:'ссылка на тайтл не задана'}</div>
        <div class="plannums"><div><b>${p.count}</b><span>глав скачано</span></div><div><b>${vols}</b><span>томов с главами</span></div><div><b>${p.bundles.length}</b><span>склеек</span></div>
         ${m&&m.chapters!=null?`<div><b>${m.chapters}</b><span>глав на сайте</span></div>`:''}</div>
@@ -1847,8 +1852,10 @@ function newProjectDlg(){
   $('npTitle').oninput=()=>{$('npTitle').dataset.edited=$('npTitle').value?'1':''};
   $('npUrl').focus();
 }
-function openProject(pid){
-  const p=(D.tree||[]).find(x=>x.id===pid);if(!p){toast('Проект не найден в дереве — обновите страницу (F5)',true);return false}
+async function openProject(pid){
+  let p=(D.tree||[]).find(x=>x.id===pid);if(!p){toast('Проект не найден в дереве — обновите страницу (F5)',true);return false}
+  if(!p._detail){try{const j=await api('/api/library/title?id='+encodeURIComponent(pid));
+    if(j&&j.project){const i=D.tree.findIndex(x=>x.id===pid);if(i>=0)D.tree[i]=Object.assign({},D.tree[i],j.project,{_detail:true});p=D.tree[i]}}catch(e){toast(e.message,true)}}
   curProj=pid;setOrder('auto');if(NAV.p!==pid||NAV.v){navTo({f:projFolder(p),p:pid,v:null})}else renderTree();
   document.querySelectorAll('.proj').forEach(e=>{e.classList.toggle('sel',e.dataset.p===pid);if(e.dataset.p===pid)e.classList.add('open')});
   clearChapterView();$('title').textContent='Проект';$('subtitle').textContent=p.site||'';
