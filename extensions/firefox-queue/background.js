@@ -18,7 +18,6 @@ function badge(text, color) {
 function note(message) {
   browser.notifications.create({
     type: "basic",
-    iconUrl: browser.runtime.getURL("icons/icon-48.png"),
     title: "MangaParser",
     message: message
   });
