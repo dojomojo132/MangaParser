@@ -1768,7 +1768,7 @@ function procDlg(){
   dlg(`<h3>Скачать</h3>
     <div class="field"><label>Ссылка на тайтл или главу</label><div id="procUrlSlot"></div><div id="procParsedSlot" style="margin-top:6px"></div></div>
     <details id="procMore" style="margin-top:10px"><summary style="cursor:pointer;color:var(--muted)">Том, глава, когда начать</summary><div id="procExtraSlot" style="margin-top:8px"></div></details>
-    <p class="meta" style="margin-top:10px">Только картинки в downloads, как на сайте. Апскейл, конвейер и раскладка не запускаются. Ссылка на главу — том и глава подставятся сами.</p>`,async()=>{
+    <p class="meta" style="margin-top:10px">Только картинки в downloads, как на сайте. Апскейл, конвейер и раскладка не запускаются. Ссылка на главу — том и глава подставятся сами.</p>${lqBlock()}`,async()=>{
       const u=$('url').value.trim();if(!u)throw new Error('вставьте ссылку');
       if($('mergeVol'))$('mergeVol').checked=false;
       if($('printAfter'))$('printAfter').checked=false;
@@ -1777,7 +1777,7 @@ function procDlg(){
   $('procUrlSlot').appendChild($('url'));$('procParsedSlot').appendChild($('parsed'));$('procExtraSlot').appendChild($('procExtra'));
   if($('mergeVol'))$('mergeVol').closest('label').style.display='none';
   if($('printAfter'))$('printAfter').closest('label').style.display='none';
-  procOpen=true;if($('vol').value||$('chap').value)$('procMore').open=true;
+  procOpen=true;if($('vol').value||$('chap').value)$('procMore').open=true;lqBind();
   const u=$('url');u.style.width='100%';u.focus();u.select&&u.select()}
 function openProcMenu(){
   if(cur){PMODE='proc';localStorage.setItem('mp_pmode','proc');pmApply();return}
@@ -1810,13 +1810,40 @@ function metaRows(i){if(!i)return'';const x=i.extra||{},rows=[];
   if(x.alt_titles&&x.alt_titles.length)rows.push(['Также',x.alt_titles.slice(0,2).join(' / ')]);
   if(x.team)rows.push(['Перевод',x.team]);
   return `<dl class="pmeta">${rows.map(([a,b])=>`<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join('')}</dl>`}
+function lqBlock(){return `<div id="lqBox" style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
+  <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:6px"><b>Очередь</b><span class="meta" id="lqHint"></span></div>
+  <div id="lqList"></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+    <button type="button" class="btn" id="lqAdd">В очередь</button>
+    <button type="button" class="btn" id="lqRefresh">Обновить</button>
+    <button type="button" class="btn primary" id="lqRun">Обработать</button>
+  </div></div>`}
+function lqStatus(it){if(it.status==='running')return 'обрабатывается';if(it.status==='done')return it.exists?'уже есть':'готово';
+  if(it.status==='error')return 'ошибка'+(it.error?': '+it.error:'');return 'ждёт'}
+function lqUrl(){const np=$('npUrl');if(np&&np.closest('#dlg2'))return np.value.trim();const u=$('url');if(u&&u.closest('#dlg2'))return u.value.trim();return ''}
+async function lqLoad(){if(!$('lqList'))return null;const j=await api('/api/link-queue',{op:'list'});const items=j.items||[];
+  $('lqHint').textContent=items.length?items.filter(x=>x.status==='queued'||x.status==='running').length+' в работе или ждут':'';
+  $('lqList').innerHTML=items.length?items.map(it=>`<div style="display:flex;gap:8px;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)">
+    <div style="min-width:0"><b>${esc(it.title||it.url)}</b><div class="meta" style="word-break:break-all">${esc(it.url)} · ${esc(lqStatus(it))}</div></div>
+    <button type="button" class="btn" data-lq="${esc(it.id)}" ${it.status==='running'?'disabled':''}>Убрать</button></div>`).join(''):'<div class="meta">Очередь пуста. Ссылку добавит кнопка «В очередь» или расширение Firefox.</div>';
+  $('lqList').querySelectorAll('[data-lq]').forEach(b=>b.onclick=async()=>{try{await api('/api/link-queue',{op:'remove',id:b.dataset.lq});await lqLoad()}catch(e){toast(e.message,true)}});
+  return j}
+let lqTimer=null;
+function lqWatch(){clearInterval(lqTimer);let n=0;lqTimer=setInterval(async()=>{if(!$('lqList')||++n>40){clearInterval(lqTimer);return}
+  try{const j=await lqLoad();if(j&&!(j.items||[]).some(it=>it.status==='queued'||it.status==='running'))clearInterval(lqTimer)}catch(e){clearInterval(lqTimer)}},1500)}
+function lqBind(){if(!$('lqBox'))return;lqLoad().catch(e=>toast(e.message,true));
+  $('lqRefresh').onclick=()=>lqLoad().catch(e=>toast(e.message,true));
+  $('lqAdd').onclick=async()=>{try{const u=lqUrl();if(!u)throw new Error('вставьте ссылку');const r=await api('/api/link-queue',{op:'add',url:u});
+    toast(r.deduped?(r.requeued?'Ссылка снова в очереди':'Уже в очереди'):'Ссылка добавлена в очередь');await lqLoad()}catch(e){toast(e.message,true)}};
+  $('lqRun').onclick=async()=>{try{const r=await api('/api/link-queue',{op:'process'});
+    toast(r.empty?'В очереди нет новых ссылок':(r.already?'Очередь уже обрабатывается':'Обрабатываю очередь…'));lqWatch()}catch(e){toast(e.message,true)}}}
 function newProjectDlg(){
   let info=null,key=null,seq=0;
   dlg(`<h3>Новый проект</h3>
     <div class="field"><label>Ссылка на тайтл или любую главу</label><input id="npUrl" placeholder="mangabuff.ru/manga/… · honey-manga.com.ua/… · можно без https"><div class="hint" id="npHint">Вставьте ссылку — название и обложка подтянутся с сайта. Можно и без ссылки: просто название.</div></div>
     <div class="npcard" id="npCard"><div class="npposter" id="npPoster"><span>обложка</span></div>
       <div class="npinfo"><div class="field"><label>Название</label><input id="npTitle" placeholder="название проекта"></div><div id="npMeta"></div></div></div>
-    <div id="npExist"></div>`,async()=>{
+    <div id="npExist"></div>${lqBlock()}`,async()=>{
       const url=$('npUrl').value.trim(),title=$('npTitle').value.trim();
       if(!url&&!title)throw new Error('вставьте ссылку или введите название');
       if(url&&!info)throw new Error('ссылка ещё не разобрана');
@@ -1845,7 +1872,7 @@ function newProjectDlg(){
       $('npMeta').innerHTML=metaRows(info);showExist(r.existing);
     }catch(e){if(my===seq){hint.className='hint bad';hint.textContent=e.message}}},400)};
   $('npTitle').oninput=()=>{$('npTitle').dataset.edited=$('npTitle').value?'1':''};
-  $('npUrl').focus();
+  $('npUrl').focus();lqBind();
 }
 function openProject(pid){
   const p=(D.tree||[]).find(x=>x.id===pid);if(!p){toast('Проект не найден в дереве — обновите страницу (F5)',true);return false}
