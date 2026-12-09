@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "MangaParser — очередь",
+  "version": "1.0.0",
+  "description": "Отправить ссылку текущей вкладки в очередь панели MangaParser",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "mangaparser-queue@local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": ["activeTab", "notifications", "storage", "contextMenus"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "action": {
+    "default_title": "Добавить ссылку в очередь MangaParser",
+    "default_icon": "icons/icon.svg"
+  },
+  "icons": {
+    "48": "icons/icon.svg",
+    "96": "icons/icon.svg"
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "options_ui": {
+    "page": "options.html",
+    "browser_style": true
+  }
+}

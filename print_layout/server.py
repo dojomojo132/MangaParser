@@ -214,6 +214,89 @@ def title_info_payload(raw: str) -> dict:
             "existing": {"id": dup, "title": lib["projects"][dup]["title"]} if dup else None}
 
 
+def create_project_from_url(raw: str, title: str = "", key: str = "") -> dict:
+    """Тот же путь, что «Новый проект» по ссылке: title_info и library.create_project.
+
+    key — разбор, который окно уже положило в TITLE_CACHE (повторный запрос на сайт не нужен).
+    Очередь ключ не передаёт и идёт через title_info_payload. Если проект уже есть — ok и exists.
+    """
+    url = normalize_url(raw)
+    cached = TITLE_CACHE.get(str(key)) if key else None
+    if cached and isinstance(cached.get("info"), dict):
+        info = cached["info"]
+        lib = library.load(CFG["out"])
+        dup = library.find_project_by_url(lib, info.get("title_url") or url)
+        if dup:
+            return {"ok": True, "exists": True, "id": dup, "title": lib["projects"][dup]["title"]}
+        poster = cached.get("poster_tmp")
+    else:
+        looked = title_info_payload(url)
+        if not looked.get("ok"):
+            return looked
+        if looked.get("existing"):
+            ex = looked["existing"]
+            return {"ok": True, "exists": True, "id": ex["id"], "title": ex["title"]}
+        cached = TITLE_CACHE.get(looked["key"]) or {}
+        info = cached.get("info") or looked["info"]
+        poster = cached.get("poster_tmp")
+    try:
+        project = library.create_project(CFG["out"], str(title or ""), url, info, poster)
+    except FileExistsError as e:
+        lib = library.load(CFG["out"])
+        pid = str(e)
+        return {"ok": True, "exists": True, "id": pid, "title": lib["projects"][pid]["title"]}
+    return {"ok": True, "exists": False, "id": project["id"], "title": project["title"]}
+
+
+def _link_queue_file() -> Path:
+    root = CFG.get("state") or Path(CFG["out"]).parent
+    return Path(root) / "link_queue.json"
+
+
+def link_queue_handle(body: dict) -> dict:
+    from . import link_queue as lq
+    path = _link_queue_file()
+    op = str(body.get("op") or ("add" if body.get("url") else "list"))
+    if op == "add":
+        return lq.add_url(path, body.get("url") or "")
+    if op == "list":
+        return lq.list_items(path)
+    if op == "remove":
+        return lq.remove_item(path, str(body.get("id") or ""))
+    if op == "process":
+        return link_queue_start()
+    raise ValueError("op: add, list, remove или process")
+
+
+_LQ_START = threading.Lock()
+
+
+def link_queue_start() -> dict:
+    """Поставить обработку очереди в ту же полосу заданий. Повторный запуск не стартует вторую."""
+    from . import link_queue as lq
+    with _LQ_START:
+        return _link_queue_start(lq)
+
+
+def _link_queue_start(lq) -> dict:
+    running = [j for j in JOBS.values() if j.get("kind") == "linkqueue" and j.get("state") == "running"]
+    if running:
+        return {"ok": True, "already": True, "job": running[0]["id"]}
+    path = _link_queue_file()
+    lq.requeue_running(path)
+    if not lq.has_queued(path):
+        return {"ok": True, "already": False, "empty": True, "processed": 0}
+    jid, job = new_job("linkqueue")
+    job["title"] = "Очередь ссылок"
+    job["nolock"] = True  # разбор сайта не держит общий LOCK панели
+
+    def work():
+        return lq.process_pending(path, create_project_from_url)
+
+    run_job(job, work)
+    return {"ok": True, "already": False, "job": jid}
+
+
 BUSY_KINDS = ("run", "update", "build", "merge", "print", "rebuild", "upscale", "pipeline", "layout", "process")  # t468: + обработка
 RESTART_ARGS: list[str] = []
 RESTART_PORT = 43125
@@ -5730,16 +5813,43 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("[http]", fmt % args, flush=True)
 
-    def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", cache=False):
+    def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", cache=False, cors=False):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "max-age=60" if cache else "no-store")
+        if cors:
+            origin = self.headers.get("Origin") or ""
+            if origin.startswith("moz-extension://"):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, obj, code=200):
-        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+    def _json(self, obj, code=200, cors=False):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), cors=cors)
+
+    def _extension_add_ok(self) -> bool:
+        from .link_queue import extension_may_add
+        return extension_may_add(self.headers.get("Origin") or "", self.headers.get("Host") or "")
+
+    def do_OPTIONS(self):
+        path = urlparse(self.path).path
+        if path == "/api/link-queue" and self._extension_add_ok():
+            self.send_response(204)
+            origin = self.headers.get("Origin") or ""
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _send_thumb(self, path: Path):
         """Долгий кеш: версия уже в URL (?v=), плюс ETag и Last-Modified на сам файл."""
@@ -5972,10 +6082,19 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if not self._local_only():
+        ext_add = path == "/api/link-queue" and self._extension_add_ok()
+        if not self._local_only() and not ext_add:
             return self._json({"error": "forbidden origin"}, 403)
         try:
             body = self._body()
+            if path == "/api/link-queue":
+                op = str(body.get("op") or ("add" if body.get("url") else "list"))
+                if ext_add and op != "add":
+                    return self._json({"ok": False, "error": "forbidden origin", "message": "расширению доступно только добавление"}, 403, cors=True)
+                try:
+                    return self._json(link_queue_handle(body), cors=ext_add)
+                except ValueError as e:
+                    return self._json({"ok": False, "error": str(e), "message": str(e)}, 400, cors=ext_add)
             if path == "/api/build":
                 d = find_item(body["chapter"])
                 opts = opts_from(body)
@@ -6290,21 +6409,17 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "id": library.add_volume(CFG["out"], body["project"], body["title"])})
             if path == "/api/library/project":
                 if body.get("url"):
-                    url = normalize_url(body["url"])
-                    c = TITLE_CACHE.get(str(body.get("key") or "")) or None
-                    if not c:
-                        r = title_info_payload(url)
-                        if not r.get("ok"):
-                            return self._json(r, 400)
-                        c = TITLE_CACHE[r["key"]]
-                    try:
-                        p = library.create_project(CFG["out"], str(body.get("title") or ""), url, c["info"], c.get("poster_tmp"))
-                    except FileExistsError as e:
-                        lib = library.load(CFG["out"])
-                        pid = str(e)
-                        return self._json({"ok": False, "error": "exists", "existing": {"id": pid, "title": lib["projects"][pid]["title"]},
-                                           "message": f"проект с этой ссылкой уже есть: «{lib['projects'][pid]['title']}»"}, 409)
-                    return self._json({"ok": True, "id": p["id"], "title": p["title"]})
+                    # key из окна «Новый проект» не обязателен: create_project_from_url сам вызовет title_info.
+                    # Если разбор уже есть в TITLE_CACHE, title_info_payload заполнит его снова тем же путём.
+                    got = create_project_from_url(str(body.get("url") or ""), str(body.get("title") or ""),
+                                                   str(body.get("key") or ""))
+                    if not got.get("ok"):
+                        return self._json(got, 400)
+                    if got.get("exists"):
+                        return self._json({"ok": False, "error": "exists",
+                                           "existing": {"id": got["id"], "title": got["title"]},
+                                           "message": f"проект с этой ссылкой уже есть: «{got['title']}»"}, 409)
+                    return self._json({"ok": True, "id": got["id"], "title": got["title"]})
                 return self._json({"ok": True, "id": library.add_project(CFG["out"], body["title"])})
             if path == "/api/project/refresh-info":
                 try:
